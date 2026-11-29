@@ -51,13 +51,35 @@ function card(children) {
   ]));
 }
 
-/** Экран «входим…» — пока идёт обмен токена, формы логина нет. */
+const LOADING_ID = 'bridge-loading-overlay';
+
+// Экран «Входим…» рисуем ПОВЕРХ приложения и не трогаем каркас #app: после
+// успешного обмена токена дневник стартует на месте, без location.reload().
+// Раньше перезагрузка на устройствах, где localStorage недоступен или чистится
+// (приватный режим, жёсткие настройки приватности), теряла только что созданную
+// сессию — и ученик видел «Откройте дневник из кабинета…» при живом токене.
 export function renderBridgeLoading() {
-  card([h('p', { id: 'bridge-loading', text: 'Входим в дневник…', style: 'color:var(--ink-2);margin:0;font-size:13px;' })]);
+  removeBridgeLoading();
+  const overlay = h('div', {
+    id: LOADING_ID,
+    style: 'position:fixed;inset:0;z-index:9999;background:var(--bg,#0b0f14);display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto;',
+  }, [
+    h('div.auth-card.card', {}, [
+      h('h1', { text: 'R-Дневник', style: 'font-size:18px;margin:0 0 4px;' }),
+      h('p', { id: 'bridge-loading', text: 'Входим в дневник…', style: 'color:var(--ink-2);margin:0;font-size:13px;' }),
+    ]),
+  ]);
+  document.body.append(overlay);
+}
+
+export function removeBridgeLoading() {
+  const el = document.getElementById(LOADING_ID);
+  if (el) el.remove();
 }
 
 /** Токен просрочен/использован или в сборке нет входа по email и сессии нет. */
 export function renderBridgeFailed({ onRetry, message = 'Не удалось войти. Вернитесь в кабинет и откройте вкладку «Дневник» заново.', detail = '' } = {}) {
+  removeBridgeLoading();
   card([
     h('p', { id: 'bridge-failed', text: message, style: 'color:var(--ink-2);margin:0 0 14px;font-size:13px;' }),
     ...(detail ? [h('p', { id: 'bridge-detail', text: detail, style: 'color:var(--ink-3,#888);margin:0 0 14px;font-size:11px;' })] : []),

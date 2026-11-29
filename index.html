@@ -521,6 +521,18 @@ $('diaryFullscreenBtn').addEventListener('click', async (e)=>{
   if(r.ok) window.open(DIARY_URL+'#bridge_token='+encodeURIComponent(r.token_hash),'_blank','noopener');
   else alert(r.possible_duplicate ? ('Похоже, ты уже регистрировался как «'+r.existing_name+'» — обратись к куратору.') : (r.error||'Не получилось открыть дневник.'));
 });
+// Дневник просит новый вход (старый токен потрачен/просрочен): выдаём свежий
+// одноразовый токен и перезагружаем вкладку, не выкидывая ученика из кабинета.
+window.addEventListener('message', async (e)=>{
+  if(e.origin!==location.origin || !e.data || e.data.type!=='diary:need-token') return;
+  if(!ME || isStaff()) return;
+  try{
+    const r=await api('diary_bridge',{stream:ME.stream,name:ME.name});
+    if(!r.ok) return;
+    const fr=document.querySelector('#scr-diary iframe');
+    if(fr) fr.src=DIARY_URL+'#bridge_token='+encodeURIComponent(r.token_hash);
+  }catch(err){ console.error('[diary_bridge] relogin failed:', err); }
+});
 function loadFrame(fr){
   const s=fr.dataset.src;
   if(s==='bridge') loadTrainer(fr);

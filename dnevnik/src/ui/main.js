@@ -7,7 +7,7 @@ import { MentorStore } from '../store/mentor-store.js';
 import { startApp } from './app.js';
 import { renderAuthScreen, renderPasswordRecoveryScreen } from './auth.js';
 import { FEATURES } from '../features.js';
-import { parseBridgeToken, bridgeSignIn, renderBridgeLoading, renderBridgeFailed } from './bridge.js';
+import { parseBridgeToken, bridgeSignIn, renderBridgeLoading, removeBridgeLoading, renderBridgeFailed } from './bridge.js';
 
 // Ссылка из письма «Забыли пароль?» приходит как #...&type=recovery. Supabase сам создаёт по ней
 // сессию, поэтому без этой проверки человек молча оказался бы внутри без установки нового пароля.
@@ -21,27 +21,40 @@ supabase.auth.onAuthStateChange((event) => {
 
 // Вход с сайта Гунсамбо: токен из hash сразу убираем из адреса, затем меняем на сессию.
 const bridgeToken = parseBridgeToken(location.hash);
-let bridgeFailed = false;
-let bridgeError = '';
 if (bridgeToken !== null) {
   history.replaceState(null, '', location.pathname + location.search);
   renderBridgeLoading();
   const bridgeRes = await bridgeSignIn(supabase, bridgeToken);
-  bridgeFailed = !bridgeRes.ok;
-  bridgeError = bridgeRes.error || '';
-  if (bridgeFailed) console.error('[bridge] sign-in failed:', bridgeError);
-  else {
-    // Экран «Входим…» заменил каркас приложения, поэтому, как после обычного входа (auth.js), перезагружаем
-    // страницу: токена в адресе уже нет, сессия есть — дневник стартует с чистого каркаса.
-    location.reload();
+  if (bridgeRes.ok) {
+    try {
+      // Сессия уже в памяти клиента — стартуем на месте, без перезагрузки.
+      // Перезагрузка на устройствах с недоступным/очищаемым localStorage теряла
+      // только что созданную сессию, и ученик видел «Откройте дневник…».
+      await boot();
+      removeBridgeLoading();
+    } catch (e) {
+      console.error('[bridge] boot failed:', e);
+      renderBridgeFailed({ onRetry: retryBridge, detail: 'Не удалось загрузить дневник' });
+    }
     await new Promise(() => {});
+  }
+  console.error('[bridge] sign-in failed:', bridgeRes.error || '');
+  renderBridgeFailed({ onRetry: retryBridge, detail: bridgeRes.error || '' });
+  await new Promise(() => {});
+}
+
+// «Обновить» после неудачного входа: старый токен уже потрачен/просрочен,
+// перезагрузка его не вернёт. Просим кабинет выдать свежий одноразовый токен.
+function retryBridge() {
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'diary:need-token' }, '*');
+  } else {
+    location.reload();
   }
 }
 
 const { data: { session } } = await supabase.auth.getSession();
-if (bridgeFailed) {
-  renderBridgeFailed({ onRetry: () => location.reload(), detail: bridgeError });
-} else if (isRecovery && session) {
+if (isRecovery && session) {
   renderPasswordRecoveryScreen(supabase, {
     onDone: () => {
       history.replaceState(null, '', location.pathname);
@@ -60,7 +73,7 @@ if (bridgeFailed) {
 } else if (!FEATURES.emailLogin && !staffEntry) {
   // Сборка для Гунсамбо: входа по email нет, зайти можно только через кабинет.
   renderBridgeFailed({
-    onRetry: () => location.reload(),
+    onRetry: retryBridge,
     message: 'Откройте дневник из кабинета Гунсамбо — вкладка «Дневник».',
   });
 } else {
