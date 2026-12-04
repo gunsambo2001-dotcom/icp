@@ -40,7 +40,65 @@ function getSheet(name, headers) {
 }
 
 function studentsSheet() { return getSheet('students', ['uid', 'name', 'stream']); }
-function answersSheet()  { return getSheet('answers', ['id', 'uid', 'name', 'stream', 'module', 'qid', 'q', 'type', 'answer', 'correct', 'status', 'comment', 'ts']); }
+function answersSheet()  {
+  const sheet = getSheet('answers', ANSWERS_HEADERS);
+  if (!ANSWERS_SCHEMA_OK) {
+    // Один раз за запуск: чиним шапку, если лист заведён до появления колонки comment.
+    // Ошибку не пробрасываем — даже без миграции остальные действия должны работать.
+    try { ensureAnswersSchema(sheet); } catch (err) { Logger.log('answers schema: ' + err); }
+    ANSWERS_SCHEMA_OK = true;
+  }
+  return sheet;
+}
+
+var ANSWERS_HEADERS = ['id', 'uid', 'name', 'stream', 'module', 'qid', 'q', 'type', 'answer', 'correct', 'status', 'comment', 'ts'];
+var ANSWERS_SCHEMA_OK = false;
+
+// Лист "answers" создаётся один раз, и до появления комментариев куратора в нём было
+// 11–12 колонок (ts последней). getSheet() шапку существующего листа не трогает, поэтому
+// на такой таблице комментарий физически писался в колонку ts, а ученик его не видел.
+// Здесь приводим шапку и строки к единой схеме. Пишем только если шапка — известный
+// старый вариант, а все отметки времени выглядят как настоящие даты: иначе ничего не меняем.
+function ensureAnswersSchema(sheet) {
+  const lastCol = sheet.getLastColumn();
+  if (lastCol < 1) return;
+  const header = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (v) { return String(v).trim(); });
+  if (header.join('|') === ANSWERS_HEADERS.join('|')) return;         // уже правильная схема
+
+  const old11 = header.length === 11 && header.join('|') === ANSWERS_HEADERS.slice(0, 11).join('|');
+  const old12 = header.length === 12 && header.slice(0, 11).join('|') === ANSWERS_HEADERS.slice(0, 11).join('|') && header[11] === 'ts';
+  if (!old11 && !old12) {
+    Logger.log('answers: неизвестная шапка листа, миграцию не делаю: ' + header.join(','));
+    return;
+  }
+
+  const values = sheet.getDataRange().getValues();
+  const fixed = [];
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    if (!r[0]) {
+      // Пустую строку сохраняем на своём месте, иначе поедут номера строк ниже.
+      fixed.push(new Array(ANSWERS_HEADERS.length).fill(''));
+      continue;
+    }
+    const base = r.slice(0, 11);
+    while (base.length < 11) base.push('');
+    // 13 значений — строка уже от нового кода (заглушка comment + ts), 11–12 — от старого.
+    const comment = r.length >= 13 ? (r[11] || '') : '';
+    const ts = r.length >= 13 ? r[12] : r[11];
+    if (!ts || !isFinite(Number(ts))) throw new Error('в строке ' + (i + 1) + ' нет даты — миграцию отменяю');
+    fixed.push(base.concat([String(comment || ''), ts]));
+  }
+
+  // Страховка: перед перезаписью делаем копию листа (случится один раз).
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const stamp = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone() || 'Asia/Irkutsk', 'yyyy-MM-dd HH-mm');
+  sheet.copyTo(ss).setName('answers_backup ' + stamp);
+
+  const rows = [ANSWERS_HEADERS].concat(fixed);
+  sheet.getRange(1, 1, rows.length, ANSWERS_HEADERS.length).setValues(rows);
+  Logger.log('answers: схема приведена к ' + ANSWERS_HEADERS.length + ' колонкам, строк ' + fixed.length);
+}
 
 // Лист "streams" заполняют админ/наставник вручную: code | name | mentor | active.
 // При первом создании листа он заполняется из старой настройки STREAMS (чтобы ПОТОК-7 не пропал).
@@ -534,16 +592,21 @@ function handleGrade(p) {
   const allowed = streamsFor(m).map(function (x) { return x.code; });
   const sheet = answersSheet();
   const rows = sheet.getDataRange().getValues();
+  // Статус не передан (например, куратор сохраняет только комментарий) — вердикт не трогаем.
+  const st = (p.status === 'pass' || p.status === 'fail' || p.status === 'pending') ? p.status : '';
   for (let i = 1; i < rows.length; i++) {
-    if (rows[i][0] === p.id) {
+    if (String(rows[i][0]) === String(p.id)) {
       if (allowed.indexOf(String(rows[i][3]).trim().toUpperCase()) < 0) return jsonOut({ ok: false, error: 'forbidden' });
-      sheet.getRange(i + 1, 11).setValue(p.status);              // status
+      if (st) {
+        sheet.getRange(i + 1, 11).setValue(st);                  // status
+        sheet.getRange(i + 1, 10).setValue(st === 'pass');       // correct
+      }
       sheet.getRange(i + 1, 12).setValue(p.comment || '');       // comment
-      sheet.getRange(i + 1, 10).setValue(p.status === 'pass');   // correct
-      break;
+      return jsonOut({ ok: true });
     }
   }
-  return jsonOut({ ok: true });
+  // Строки могло уже не быть: ученик пересдал модуль, и ответы пересозданы с новыми id.
+  return jsonOut({ ok: false, error: 'Ответ не найден — обнови список и попробуй ещё раз' });
 }
 
 function rowToObj(headers, row) {

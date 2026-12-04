@@ -123,6 +123,11 @@ input,textarea{font-family:inherit}
 .res.bad{background:rgba(255,92,92,.12);border:1px solid rgba(255,92,92,.35);color:var(--down)}
 .qnote{font-size:12.5px;color:var(--tx2);margin-top:7px}
 .qnote .g{color:var(--up);font-weight:700}.qnote .y{color:var(--warn);font-weight:700}.qnote .r{color:var(--down);font-weight:700}
+/* всплывающее подтверждение действий куратора (комментарий сохранён и т.п.) */
+.toastbox{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:9999;display:none;
+  background:var(--card2);color:var(--tx);border:1px solid var(--line2);border-radius:12px;
+  padding:11px 18px;font-size:13.5px;font-weight:700;box-shadow:0 14px 34px -14px #000;max-width:90vw;text-align:center}
+.toastbox.ok{border-color:rgba(0,211,149,.55)}
 
 /* куратор */
 .stwrap{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px}
@@ -433,6 +438,18 @@ function logout(){ ME=null; localStorage.removeItem('icp_hw_me'); location.reloa
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;')}
 const $=id=>document.getElementById(id);
 
+/* Всплывающее подтверждение: куратор должен видеть, что комментарий реально ушёл. */
+let toastTimer=null;
+function toast(msg,kind){
+  let el=$('toastBox');
+  if(!el){ el=document.createElement('div'); el.id='toastBox'; document.body.appendChild(el); }
+  el.className='toastbox'+(kind?' '+kind:'');
+  el.textContent=msg;
+  el.style.display='block';
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(function(){ el.style.display='none'; },3600);
+}
+
 const SCREENS=['login','hw','mod','chart','trainer','calc','diary','curator','curstud'];
 function show(scr){
   SCREENS.forEach(s=>$('scr-'+s).classList.toggle('act',s===scr));
@@ -640,9 +657,12 @@ async function openModule(mid){
     } else {
       let st='';
       if(p){
-        st = p.status==='pending' ? '<div class="qnote">Статус: <span class="y">⏳ ждёт проверки куратора</span></div>'
-           : p.status==='pass' ? `<div class="qnote">Статус: <span class="g">✅ зачёт</span>${p.comment?' · комментарий куратора: «'+esc(p.comment)+'»':''}</div>`
-           : `<div class="qnote">Статус: <span class="r">✍️ на доработку</span>${p.comment?' · куратор: «'+esc(p.comment)+'»':''}</div>`;
+        // Комментарий куратора показываем при любом статусе: куратор может написать
+        // его и не меняя вердикт (например, пока ответ ждёт проверки).
+        const cmt=String(p.comment||'').trim() ? ` · комментарий куратора: «${esc(p.comment)}»` : '';
+        st = p.status==='pending' ? `<div class="qnote">Статус: <span class="y">⏳ ждёт проверки куратора</span>${cmt}</div>`
+           : p.status==='pass' ? `<div class="qnote">Статус: <span class="g">✅ зачёт</span>${cmt}</div>`
+           : `<div class="qnote">Статус: <span class="r">✍️ на доработку</span>${cmt}</div>`;
       }
       qs+=`<div class="q"><div class="qt"><span class="tag open">своими словами</span>${i+1}. ${esc(q.q)}</div>
         <div class="fld" style="margin:0"><textarea id="ta_${q.id}" ${p?'disabled':''} placeholder="Напиши ответ так, как объяснил бы другу…">${p?esc(p.answer):''}</textarea></div>${st}</div>`;
@@ -779,7 +799,8 @@ async function delSelected(btn){
   }
   loadCurator();
 }
-async function openStudent(uid){
+async function openStudent(uid,keepScroll){
+  const scY = keepScroll ? (window.scrollY||0) : 0;
   const r=await api('curator',{});
   if(!r.ok) return;
   const s=(r.students||[]).find(x=>x.uid===uid);
@@ -794,13 +815,24 @@ async function openStudent(uid){
         qhtml+=`<div class="q"><div class="qt">${esc(a.q)}</div>
           <div class="qnote">${a.correct?'<span class="g">✓ верно</span>':'<span class="r">✗ неверно</span>'} — ответил: «${esc(opt)}»</div></div>`;
       } else {
+        const cmt=String(a.comment||'').trim();
+        const stTxt = a.status==='pass' ? '<span class="g">✅ зачёт</span>'
+          : a.status==='fail' ? '<span class="r">✍️ на доработку</span>'
+          : '<span class="y">⏳ ждёт проверки</span>';
+        // Статус отправляем вместе с комментарием (бэкенд пишет оба поля сразу),
+        // поэтому «Сохранить комментарий» передаёт текущий статус и не меняет вердикт.
+        const cur=a.status||'pending';
         qhtml+=`<div class="q"><div class="qt"><span class="tag open">своими словами</span>${esc(a.q)}</div>
           <div style="font-size:14.5px;line-height:1.55;margin:4px 0 8px">«${esc(a.answer)}»</div>
-          <div class="qnote">Статус: ${a.status==='pending'?'<span class="y">⏳ ждёт проверки</span>':a.status==='pass'?'<span class="g">✅ зачёт</span>':'<span class="r">✍️ на доработку</span>'}</div>
-          <div class="fld" style="margin:10px 0 0"><input type="text" id="cm_${a.id}" placeholder="Комментарий ученику…" value="${esc(a.comment)}"></div>
-          <div style="display:flex;gap:8px;margin-top:10px">
-            <button class="btn okb sm" onclick="grade('${a.id}','pass','${uid}')">✅ Зачёт</button>
-            <button class="btn warnb sm" onclick="grade('${a.id}','fail','${uid}')">✍️ На доработку</button></div></div>`;
+          <div class="qnote">Статус: ${stTxt}</div>
+          <div class="fld" style="margin:10px 0 0"><input type="text" id="cm_${a.id}" value="${esc(a.comment)}"
+            placeholder="Комментарий ученику… (Enter — сохранить)"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();reviewAnswer('${a.id}','${uid}','${cur}')}"></div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <button class="btn sm" onclick="reviewAnswer('${a.id}','${uid}','${cur}')">💬 Сохранить комментарий</button>
+            <button class="btn okb sm" onclick="reviewAnswer('${a.id}','${uid}','pass')">✅ Зачёт</button>
+            <button class="btn warnb sm" onclick="reviewAnswer('${a.id}','${uid}','fail')">✍️ На доработку</button></div>
+          <div class="qnote" id="cmstate_${a.id}">${cmt?'<span class="g">Ученик видит: «'+esc(cmt)+'»</span>':'<span>Пока без комментария — ученик ничего не увидит.</span>'}</div></div>`;
       }
     });
     out+=`<div class="card"><h3 style="font-size:17px;margin-bottom:4px">${m.ico} ${esc(m.title)}</h3>${qhtml}</div>`;
@@ -808,12 +840,28 @@ async function openStudent(uid){
   $('curStudBody').innerHTML=`<div class="card" style="padding:16px 22px"><h2 style="font-size:20px">${esc(s?s.name:'')}</h2>
     <p class="sub" style="margin-top:4px">Поток ${esc(s?s.stream:'')}</p></div>${out||'<div class="card"><p class="sub">Нет ответов.</p></div>'}`;
   show('curstud');
+  if(keepScroll) window.scrollTo({top:scY});
 }
-async function grade(id,status,uid){
-  const cm=$('cm_'+id).value;
-  await api('grade',{id,status,comment:cm});
-  openStudent(uid);
+// Один запрос на проверку: статус + комментарий. Бэкенд пишет оба поля за раз,
+// поэтому «Сохранить комментарий» отправляет текущий статус — вердикт не меняется.
+async function reviewAnswer(id,uid,status){
+  const el=$('cm_'+id);
+  const cm=el?el.value:'';
+  const st=status||'pending';
+  let r;
+  try{ r=await api('grade',{id:id,status:st,comment:cm}); }
+  catch(e){ alert('Не удалось отправить: '+((e&&e.message)||'ошибка сети')); return; }
+  if(!r||!r.ok){
+    alert('Комментарий не сохранился: '+((r&&r.error)||'ошибка сети')+'\nПроверь связь и попробуй ещё раз.');
+    return;
+  }
+  toast(st==='pass' ? '✅ Зачёт выставлен — ученик увидит комментарий'
+      : st==='fail' ? '✍️ Отправлено на доработку — ученик увидит комментарий'
+      : '💬 Комментарий сохранён — ученик увидит его в задании','ok');
+  openStudent(uid,true);
 }
+// Старое имя оставлено, чтобы не ломать вызовы из кэшированной страницы.
+function grade(id,status,uid){ return reviewAnswer(id,uid,status); }
 
 loadSession(); boot();
 </script>
