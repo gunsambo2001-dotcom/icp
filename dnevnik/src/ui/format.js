@@ -70,12 +70,15 @@ export function duration(hours) {
 /** Значение <input type="datetime-local"> из ISO (в локальном времени). */
 export function toDatetimeLocal(iso) {
   const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) return ''; // битое значение не должно ломать форму
   const off = d.getTimezoneOffset() * 60000;
   return new Date(d - off).toISOString().slice(0, 16);
 }
-/** ISO из значения <input type="datetime-local">. */
+/** ISO из значения <input type="datetime-local">. Невалидное/нестроковое — null. */
 export function fromDatetimeLocal(v) {
-  return v ? new Date(v).toISOString() : null;
+  if (typeof v !== 'string' || !v.trim()) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 export const SESSION_LABEL = { asia: 'Азия', london: 'Лондон', newyork: 'Нью-Йорк', '—': '—' };

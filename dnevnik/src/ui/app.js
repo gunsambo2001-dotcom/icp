@@ -1177,6 +1177,9 @@ function openTradeForm(id) {
 
   const $ = {};
   const RECALC_KEYS = ['entry', 'initialStop', 'tp1', 'tp2', 'tp3', 'tp1Pct', 'tp2Pct', 'size', 'leverage', 'riskPct', 'direction', 'beBuffer', 'breakevenAfterTp1', 'accountId'];
+  // Только эти типы <input> храним числом. Всё остальное (datetime-local, text,
+  // select, textarea) — строкой: иначе дата превращается в свой год.
+  const NUMERIC_TYPES = new Set(['number', 'range', 'sizeUsd']);
   const field = (key, label, opts = {}) => {
     let inp;
     if (opts.type === 'select') {
@@ -1200,7 +1203,10 @@ function openTradeForm(id) {
         const entry = num(draft.entry);
         draft[key] = entry > 0 ? usd / entry : NaN;
       }
-      else if (opts.type === 'select' || opts.type === 'textarea' || !opts.type) draft[key] = inp.value;
+      // Строковые типы полей обязаны сохраняться строкой: datetime-local
+      // ("2026-12-04T11:30") через parseFloat превращался в 2026 → Date(2026) →
+      // 1970-01-01, и дата открытия «залипала» на 1970 после перезагрузки.
+      else if (!NUMERIC_TYPES.has(opts.type)) draft[key] = inp.value;
       else draft[key] = parseFloat(inp.value);
       if (RECALC_KEYS.includes(key)) { refreshPlan(); renderExits(); }
     };
@@ -1604,7 +1610,8 @@ async function saveTrade(draft, editing) {
   if (!(num(draft.entry) > 0)) errs.push('вход');
   if (!(num(draft.initialStop) > 0)) errs.push('стоп');
   if (!(num(draft.size) > 0)) errs.push('размер');
-  if (!draft.openedAt) errs.push('дата открытия');
+  const openedAtIso = F.fromDatetimeLocal(draft.openedAt);
+  if (!openedAtIso) errs.push('дата открытия');
   if (errs.length) {
     toast('Заполните: ' + errs.join(', '));
     return;
@@ -1627,7 +1634,7 @@ async function saveTrade(draft, editing) {
       kind: e.kind || 'manual',
       price: num(e.price),
       size: num(e.size),
-      at: e.at ? F.fromDatetimeLocal(e.at) : new Date().toISOString(),
+      at: F.fromDatetimeLocal(e.at) || new Date().toISOString(),
     }));
 
   const strat = state.strategies.find((s) => s.id === draft.strategyId);
@@ -1650,7 +1657,7 @@ async function saveTrade(draft, editing) {
     plannedEntry: entry,
     plannedStop: stop,
     plannedTarget: tp3 ?? tp2 ?? tp1,
-    openedAt: F.fromDatetimeLocal(draft.openedAt) || new Date().toISOString(),
+    openedAt: openedAtIso,
     currentPrice: num(draft.currentPrice) > 0 ? num(draft.currentPrice) : undefined,
     feesPaid: num(draft.feesPaid) > 0 ? num(draft.feesPaid) : 0,
     strategyId: draft.strategyId || null,
@@ -1691,7 +1698,7 @@ function openCloseForm(t) {
     const price = parseFloat(v['c-exit']);
     const size = parseFloat(v['c-size']) || rem;
     if (!(price > 0)) return toast('Укажите цену');
-    const exits = [...(t.exits || []), { kind: v['c-kind'], price, size, at: F.fromDatetimeLocal(v['c-date']) }];
+    const exits = [...(t.exits || []), { kind: v['c-kind'], price, size, at: F.fromDatetimeLocal(v['c-date']) || new Date().toISOString() }];
     await store.updateTrade(t.id, {
       exits,
       feesPaid: parseFloat(v['c-fees']) || t.feesPaid || 0,
