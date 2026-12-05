@@ -12,18 +12,43 @@
 // одновременно верно читаются ОБА кропа на всех 5 тестовых скриншотах.
 const UPSCALE = 7;
 
+// Страховка: если на штатном x7 плашка не прочиталась (пустой текст или пара
+// цифр), пробуем соседние масштабы и берём чтение, где цифр больше. На реальном
+// снапшоте BTC цель на x7 возвращалась то «45548,0», то пустой строкой —
+// единичное чтение нестабильно, повтор на другом масштабе это лечит.
+const FALLBACK_SCALES = [5, 9, 14];
+const MIN_DIGITS = 3;
+
+const digitCount = (s) => (String(s || '').match(/\d/g) || []).length;
+
+async function readAt(image, worker, band, scale, opts) {
+  const w = band.x1 - band.x0, h = band.y1 - band.y0;
+  const cropDataUrl = await image.cropDataUrl(band.x0, band.y0, w, h, scale, opts);
+  const { data } = await worker.recognize(cropDataUrl);
+  return { rawText: (data.text ?? '').trim(), ocrConfidence: data.confidence ?? 0, cropDataUrl, scale };
+}
+
+const hasSeparator = (t) => /[.,]/.test(String(t || ''));
+
 /**
- * @param {{cropDataUrl:(x:number,y:number,w:number,h:number,scale:number)=>Promise<string>}} image
+ * @param {{cropDataUrl:(x:number,y:number,w:number,h:number,scale:number,opts?:object)=>Promise<string>}} image
  * @param {import('tesseract.js').Worker} worker — уже с setParameters под цифры
  * @param {{x0:number,x1:number,y0:number,y1:number}} band
  */
 export async function ocrBand(image, worker, band) {
-  const w = band.x1 - band.x0, h = band.y1 - band.y0;
-  const dataUrl = await image.cropDataUrl(band.x0, band.y0, w, h, UPSCALE);
-  const { data } = await worker.recognize(dataUrl);
-  return {
-    rawText: (data.text ?? '').trim(),
-    ocrConfidence: data.confidence ?? 0, // 0..100, отдаёт сам Tesseract
-    cropDataUrl: dataUrl, // для экрана проверки — показать ученику, что вырезали
-  };
+  const first = await readAt(image, worker, band, UPSCALE);
+  // Хорошее чтение: цифры есть И разделитель на месте.
+  if (digitCount(first.rawText) >= MIN_DIGITS && hasSeparator(first.rawText)) return first;
+
+  // Либо цифр почти нет, либо потерялась запятая («465505» вместо «46550,5»).
+  // Запятую додумывать нельзя — на мелких монетах от неё зависит порядок цены,
+  // поэтому перечитываем плашку другими способами и предпочитаем чтение,
+  // где разделитель сохранился.
+  const reads = [first];
+  for (const scale of FALLBACK_SCALES) reads.push(await readAt(image, worker, band, scale));
+  reads.push(await readAt(image, worker, band, UPSCALE, { binarize: true }));
+
+  const withSep = reads.filter((r) => hasSeparator(r.rawText) && digitCount(r.rawText) >= MIN_DIGITS);
+  const pool = withSep.length ? withSep : reads;
+  return pool.reduce((best, r) => (digitCount(r.rawText) > digitCount(best.rawText) ? r : best), pool[0]);
 }

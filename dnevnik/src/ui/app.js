@@ -39,7 +39,7 @@ const state = {
   journal: [],
   stats: null,
   calMonth: null, // {y, m}
-  tradeFilter: { q: '', dir: '', strategyId: '', session: '', status: '', outcome: '' },
+  tradeFilter: { q: '', dir: '', status: '', outcome: '' },
   tradeSort: { key: 'date', dir: 'desc' },
   analyticsAccountFilter: 'all', // 'all' | 'real' | 'demo' | <accountId> — см. renderAnalytics
 };
@@ -351,8 +351,6 @@ function filteredSortedTrades() {
   let list = state.trades.map(enrichTrade);
   if (f.q) list = list.filter(({ t }) => t.symbol.toLowerCase().includes(f.q.toLowerCase()));
   if (f.dir) list = list.filter(({ t }) => t.direction === f.dir);
-  if (f.strategyId) list = list.filter(({ t }) => (t.strategyId || '') === f.strategyId);
-  if (f.session) list = list.filter(({ t }) => (t.session || '') === f.session);
   if (f.status === 'open') list = list.filter(({ r }) => r.isOpen);
   if (f.status === 'closed') list = list.filter(({ r }) => !r.isOpen);
   if (f.outcome === 'win') list = list.filter(({ r }) => r.isWin);
@@ -386,7 +384,6 @@ function tradesTable(enriched, { sortable = false, emptyText = 'Ничего н�
         <td><span class="status-dot ${r.isOpen ? 'open' : 'closed'}"></span>${F.dateShort(t.openedAt)}</td>
         <td>${esc(t.symbol)}</td>
         <td><span class="dir ${esc(t.direction)}">${esc(F.DIRECTION_LABEL[t.direction])}</span></td>
-        <td>${t.strategyName ? `<span class="tag">${esc(t.strategyName)}</span>` : '<span style="color:var(--muted)">—</span>'}</td>
         <td class="mono">${F.num(t.entry)}</td>
         <td class="mono">${r.avgExit != null ? F.num(r.avgExit) + (r.isOpen ? '*' : '') : '—'}</td>
         <td class="mono">${r.rrPlanned ? r.rrPlanned.toFixed(1) : '—'}</td>
@@ -396,7 +393,7 @@ function tradesTable(enriched, { sortable = false, emptyText = 'Ничего н�
     })
     .join('');
   const cols = [
-    ['date', 'Дата'], ['symbol', 'Пара'], [null, 'Напр.'], [null, 'Стратегия'],
+    ['date', 'Дата'], ['symbol', 'Пара'], [null, 'Напр.'],
     [null, 'Вход'], [null, 'Выход'], ['rr', 'RR'], ['pnl', 'P&L'], ['r', 'R'],
   ];
   const arrow = (k) => (state.tradeSort.key === k ? (state.tradeSort.dir === 'asc' ? ' ↑' : ' ↓') : '');
@@ -442,12 +439,10 @@ function renderTrades() {
   const filterRow = h('div', { style: 'display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center;' }, [
     search,
     sel('dir', [['long', 'LONG'], ['short', 'SHORT']], 'Направление'),
-    sel('strategyId', state.strategies.map((x) => [x.id, x.name]), 'Стратегия'),
-    sel('session', [['asia', 'Азия'], ['london', 'Лондон'], ['newyork', 'Нью-Йорк']], 'Сессия'),
     sel('status', [['open', 'Открытые'], ['closed', 'Закрытые']], 'Статус'),
     sel('outcome', [['win', 'Прибыльные'], ['loss', 'Убыточные']], 'Результат'),
-    (f.q || f.dir || f.strategyId || f.session || f.status || f.outcome)
-      ? h('button.btn.btn-ghost', { style: 'font-size:12px;padding:6px 10px;', onclick: () => { state.tradeFilter = { q: '', dir: '', strategyId: '', session: '', status: '', outcome: '' }; renderTrades(); } }, ['Сбросить'])
+    (f.q || f.dir || f.status || f.outcome)
+      ? h('button.btn.btn-ghost', { style: 'font-size:12px;padding:6px 10px;', onclick: () => { state.tradeFilter = { q: '', dir: '', status: '', outcome: '' }; renderTrades(); } }, ['Сбросить'])
       : null,
   ]);
 
@@ -640,10 +635,6 @@ function renderAnalytics() {
     ]),
     h('div.grid.two-col', { style: 'margin-bottom:14px;' }, [
       card('По торговым парам', hbarList(s.bySymbol)),
-      card('По стратегиям', hbarList(s.byStrategy, { showWr: true })),
-    ]),
-    h('div.grid.two-col', {}, [
-      card('По сессиям', hbarList(s.bySession, { labelFn: (k) => F.SESSION_LABEL[k] || k, showWr: true })),
       card('По дням недели', hbarList(s.byWeekday, { labelFn: (k) => F.WEEKDAYS_SHORT[+k], showWr: true })),
     ]),
   );
@@ -848,15 +839,7 @@ function renderSettings() {
           field('Плечо по умолчанию', 'set-lev', st.defaultLeverage, { type: 'number', step: '1' }),
           field('Комиссия (тейкер), % за сторону', 'set-comm', st.commissionRatePct, { type: 'number', step: '0.01' }),
           field('Проскальзывание по умолчанию, %', 'set-slip', st.defaultSlippagePct, { type: 'number', step: '0.01' }),
-          field('Фиксация на TP1 по умолчанию, %', 'set-tp1', st.tp1ClosePct, { type: 'number', step: '1' }),
-          field('Фиксация на TP2 по умолчанию, %', 'set-tp2', st.tp2ClosePct, { type: 'number', step: '1' }),
-          field('Буфер безубытка по умолчанию (цена)', 'set-bebuf', st.beBuffer, { type: 'number', step: 'any' }),
-        ]),
-        h('div.field', { style: 'margin-top:10px;' }, [
-          h('label', { style: 'display:flex;gap:8px;align-items:center;cursor:pointer;' }, [
-            h('input', { type: 'checkbox', id: 'set-beflag', checked: !!st.breakevenAfterTp1 }),
-            'После TP1 переносить стоп в безубыток (по умолчанию)',
-          ]),
+          field('Фиксация на 1 цели, %', 'set-tp1', st.tp1ClosePct, { type: 'number', step: '1' }),
         ]),
         h('div', { style: 'margin-top:14px;' }, [saveBtn]),
       ]),
@@ -894,19 +877,6 @@ function renderSettings() {
           ]),
         ]),
       )),
-    ]),
-    h('div.card', { style: 'margin-top:14px;' }, [
-      h('div.card-head', {}, [
-        h('span.card-title', { text: 'Стратегии / сетапы' }),
-        h('button.card-note', { onclick: addStrategy }, ['+ Добавить']),
-      ]),
-      state.strategies.length
-        ? h('div.row-list', {}, state.strategies.map((s) =>
-            h('div.row-item', {}, [
-              h('span', { html: `<b>${s.name}</b>${s.moduleRef ? ` <span class="tag">${s.moduleRef}</span>` : ''}` }),
-            ]),
-          ))
-        : h('div.empty-state', { text: 'Стратегий нет' }),
     ]),
     h('div.card', { style: 'margin-top:14px;' }, [
       h('div.card-head', {}, [h('span.card-title', { text: 'Данные' })]),
@@ -951,9 +921,11 @@ async function saveSettings() {
     commissionRatePct: parseFloat(val('set-comm')) || 0,
     defaultSlippagePct: parseFloat(val('set-slip')) || 0,
     tp1ClosePct: parseFloat(val('set-tp1')) || 0,
-    tp2ClosePct: parseFloat(val('set-tp2')) || 0,
-    beBuffer: parseFloat(val('set-bebuf')) || 0,
-    breakevenAfterTp1: document.getElementById('set-beflag').checked,
+    ...(document.getElementById('set-tp2') ? { tp2ClosePct: parseFloat(val('set-tp2')) || 0 } : {}),
+    // Буфера безубытка больше нет: стоп при БУ переставляется ровно на цену входа,
+    // как это и делается на бирже. Поле-настройка только путало.
+    beBuffer: 0,
+    breakevenAfterTp1: true, // стоп всегда в БУ после 1-й цели — настройки больше нет
   });
   await load();
   render();
@@ -1016,18 +988,7 @@ async function removeAccount(account) {
     toast('Счёт удалён');
   });
 }
-async function addStrategy() {
-  formModal('Новая стратегия', [
-    { id: 's-name', label: 'Название', type: 'text' },
-    { id: 's-module', label: 'Модуль курса (необязательно)', type: 'text' },
-  ], async (v) => {
-    if (!v['s-name']) return;
-    await store.createStrategy({ name: v['s-name'], moduleRef: v['s-module'] || undefined });
-    await load();
-    render();
-    toast('Стратегия добавлена');
-  });
-}
+
 
 // ─────────────────────────────────────────────────────────────── TRADE CARD ──
 function openTradeCard(id) {
@@ -1054,7 +1015,7 @@ function showTradeCard(t, { balanceFor, readOnly = false, extra = null }) {
           h('h2', { style: 'font-size:18px;', html: `${esc(t.symbol)} · <span class="dir ${esc(t.direction)}">${esc(F.DIRECTION_LABEL[t.direction])}</span>` }),
           h('div', {
             style: 'font-size:12.5px;color:var(--ink-2);margin-top:4px;',
-            html: `${F.dateTime(t.openedAt)} · ${esc(F.SESSION_LABEL[t.session] || '—')} · ${t.strategyName ? `<span class="tag">${esc(t.strategyName)}</span>` : '—'} · ${r.isOpen ? '<span style="color:var(--accent)">открыта</span>' : 'закрыта'} · источник: ${esc(srcLabel(t.source))}`,
+            html: `${F.dateTime(t.openedAt)} · ${r.isOpen ? '<span style="color:var(--accent)">открыта</span>' : 'закрыта'} · источник: ${esc(srcLabel(t.source))}`,
           }),
         ]),
         h('button.modal-close', { onclick: closeModal, 'aria-label': 'Закрыть', text: '✕' }),
@@ -1066,8 +1027,8 @@ function showTradeCard(t, { balanceFor, readOnly = false, extra = null }) {
             kv('Вход', F.num(t.entry)),
             kv('Первонач. стоп', F.num(t.initialStop ?? t.stop), 'neg-text'),
             kv('Рабочий стоп', F.num(r.workingStop), r.movedToBreakeven ? 'pos-text' : ''),
-            kv('TP1 / TP2 / TP3', [t.tp1, t.tp2, t.tp3 ?? t.target].map((x) => (x != null ? F.num(x) : '—')).join(' / '), 'pos-text'),
-            kv('Размер · плечо', `${F.num(t.size)}${t.leverage ? ` · ${t.leverage}×` : ''}`),
+            kv('1 цель · тейк', [t.tp1, t.tp3 ?? t.target].map((x) => (x != null ? F.num(x) : '—')).join(' / '), 'pos-text'),
+            kv('Размер', F.num(t.size)),
             kv('Первоначальный риск (1R)', F.usd(r.risk)),
             kv('Плановый R', r.plannedR != null ? F.rMult(r.plannedR) : '—'),
             kv('Защищённый R (TP1+БУ)', r.protectedR != null ? F.rMult(r.protectedR) : '—'),
@@ -1128,7 +1089,7 @@ function srcLabel(s) {
   return { manual: 'ручной ввод', shorthand: 'быстрый ввод', screenshot: 'скриншот', import: 'импорт' }[s] || s;
 }
 function exitKindLabel(k) {
-  return { tp1: 'TP1', tp2: 'TP2', tp3: 'TP3', be: 'безубыток', stop: 'стоп', manual: 'ручное' }[k] || k;
+  return { tp1: '1 цель', tp2: '2 цель', tp3: 'тейк', be: 'безубыток', stop: 'стоп', manual: 'ручное' }[k] || k;
 }
 
 function deleteTrade(id) {
@@ -1155,8 +1116,8 @@ function openTradeForm(id) {
         tp3: editing.tp3 ?? editing.plannedTarget ?? editing.target ?? '',
         tp1Pct: editing.tp1Pct ?? d.tp1ClosePct,
         tp2Pct: editing.tp2Pct ?? d.tp2ClosePct,
-        breakevenAfterTp1: editing.breakevenAfterTp1 ?? d.breakevenAfterTp1,
-        beBuffer: editing.beBuffer ?? d.beBuffer,
+        breakevenAfterTp1: true,
+        beBuffer: 0, // БУ = ровно вход, как перестановка стопа на бирже
         currentPrice: editing.currentPrice ?? '',
         feesPaid: editing.feesPaid ?? '',
         riskPct: d.defaultRiskPct,
@@ -1168,7 +1129,7 @@ function openTradeForm(id) {
         symbol: '', direction: 'long', entry: '', initialStop: '', size: '',
         tp1: '', tp2: '', tp3: '',
         tp1Pct: d.tp1ClosePct, tp2Pct: d.tp2ClosePct,
-        breakevenAfterTp1: d.breakevenAfterTp1, beBuffer: d.beBuffer,
+        breakevenAfterTp1: true, beBuffer: 0,
         leverage: d.defaultLeverage, riskPct: d.defaultRiskPct,
         openedAt: F.toDatetimeLocal(), currentPrice: '',
         strategyId: '', session: '', timeframe: '1h', feesPaid: '', notes: '', screenshot: '',
@@ -1209,6 +1170,7 @@ function openTradeForm(id) {
       else if (!NUMERIC_TYPES.has(opts.type)) draft[key] = inp.value;
       else draft[key] = parseFloat(inp.value);
       if (RECALC_KEYS.includes(key)) { refreshPlan(); renderExits(); }
+      inp.closest('.field')?.classList.remove('bad'); // подсветка гаснет, как только начал править
     };
     inp.addEventListener('input', commit);
     inp.addEventListener('change', commit);
@@ -1257,7 +1219,7 @@ function openTradeForm(id) {
       h('div', { style: 'display:grid;grid-template-columns:96px 1fr 1fr 28px;gap:8px;align-items:center;margin-bottom:6px;' }, [
         h('select', {
           onchange: (ev) => { e.kind = ev.target.value; },
-        }, [['tp1', 'TP1'], ['tp2', 'TP2'], ['tp3', 'TP3'], ['be', 'БУ'], ['stop', 'Стоп'], ['manual', 'Ручное']].map(([v, l]) =>
+        }, [...(e.kind === 'tp2' ? [['tp2', '2 цель']] : []), ['tp1', '1 цель'], ['tp3', 'Тейк'], ['be', 'БУ'], ['stop', 'Стоп'], ['manual', 'Ручное']].map(([v, l]) =>
           h('option', { value: v, selected: e.kind === v }, [l]))),
         h('input.mono', { type: 'number', step: 'any', value: e.price, placeholder: 'цена', oninput: (ev) => { e.price = parseFloat(ev.target.value); refreshPlan(); } }),
         h('input.mono', { type: 'number', step: 'any', value: e.size, placeholder: 'объём', oninput: (ev) => { e.size = parseFloat(ev.target.value); refreshPlan(); renderExits(); } }),
@@ -1267,9 +1229,8 @@ function openTradeForm(id) {
     mount(
       exitsBox,
       h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;' }, [
-        h('button.btn', { style: 'font-size:12px;padding:5px 10px;', onclick: () => addExit('tp1') }, [`TP1 (${draft.tp1Pct || 0}%)`]),
-        h('button.btn', { style: 'font-size:12px;padding:5px 10px;', onclick: () => addExit('tp2') }, [`TP2 (${draft.tp2Pct || 0}%)`]),
-        h('button.btn', { style: 'font-size:12px;padding:5px 10px;', onclick: () => addExit('tp3') }, ['TP3 (остаток)']),
+        h('button.btn', { style: 'font-size:12px;padding:5px 10px;', onclick: () => addExit('tp1') }, [`1 цель (${draft.tp1Pct || 0}%)`]),
+        h('button.btn', { style: 'font-size:12px;padding:5px 10px;', onclick: () => addExit('tp3') }, ['Тейк (остаток)']),
         h('button.btn', { style: 'font-size:12px;padding:5px 10px;', onclick: () => addExit('be') }, ['Безубыток']),
         h('button.btn', { style: 'font-size:12px;padding:5px 10px;', onclick: () => addExit('stop') }, ['Стоп']),
         h('button.btn.btn-ghost', { style: 'font-size:12px;padding:5px 10px;', onclick: () => addExit('manual') }, ['+ строка']),
@@ -1313,7 +1274,7 @@ function openTradeForm(id) {
         ['Первоначальный риск (1R)', F.usd(risk1R)],
         ['Риск от депозита', deposit > 0 ? `${((risk1R / deposit) * 100).toFixed(2)} %` : '—'],
         ['Плановый R (все цели по %)', plannedR != null ? F.rMult(plannedR) : '—'],
-        ['Защищённый R (TP1 + БУ)', protR != null ? F.rMult(protR) : '—'],
+        ['Защищённый R (1 цель + БУ)', protR != null ? F.rMult(protR) : '—'],
       ];
       mount(
         planPanel,
@@ -1351,7 +1312,7 @@ function openTradeForm(id) {
       ['Маржа', F.usd(plan.marginRequired)],
       ['Risk / Reward до финальной цели', finalTp > 0 ? `1 : ${plan.riskReward.toFixed(2)}` : '—'],
       ['Плановый R (все цели по %)', plannedR != null ? F.rMult(plannedR) : '—'],
-      ['Защищённый R (TP1 + БУ)', protR != null ? F.rMult(protR) : '—'],
+      ['Защищённый R (1 цель + БУ)', protR != null ? F.rMult(protR) : '—'],
       ['Потенц. убыток (с комис.)', '−' + F.usd(plan.netLossAtStop).slice(1)],
       ['Цена ликвидации ≈', F.num(plan.liquidationPrice)],
     ];
@@ -1405,6 +1366,7 @@ function openTradeForm(id) {
     draft.source = 'screenshot';
     refreshPlan();
     renderExits();
+    revealParams();
 
     const badge = { high: '🟢', medium: '🟡', low: '🔴' };
     const rows = [
@@ -1455,7 +1417,7 @@ function openTradeForm(id) {
       ocrPreview,
     ]),
     ocrSummary,
-    h('div.hint', { style: 'margin-top:4px;', text: 'Обрабатывается локально в браузере (Tesseract.js) — скриншот никуда не отправляется. После сохранения или отмены удаляется из памяти, нигде не хранится.' }),
+    h('div.hint', { style: 'margin-top:4px;', text: 'Обрабатывается локально в браузере — никуда не отправляется и не хранится.' }),
   ]);
 
   const shInput = h('input', { placeholder: 'BTCUSDT short 79230 sl 79485 tp 78465 risk 1% x10', 'aria-label': 'Быстрый ввод' });
@@ -1480,85 +1442,128 @@ function openTradeForm(id) {
     shMsg.textContent = '✓ Поля заполнены. ' + (res.warnings.length ? 'Проверьте: ' + res.warnings.join('; ') : 'Проверьте и сохраните.');
     refreshPlan();
     renderExits();
+    revealParams();
   }
 
-  const stratOptions = [['', '—'], ...state.strategies.map((s) => [s.id, s.name])];
-
   // Сводка в заголовках свёрнутых блоков и признак «данные уже есть» для авто-раскрытия.
-  const SESSION_OPTIONS = [['', '—'], ['asia', 'Азия'], ['london', 'Лондон'], ['newyork', 'Нью-Йорк']];
-  const SESSION_LABEL = { asia: 'Азия', london: 'Лондон', newyork: 'Нью-Йорк' };
-  const hasGoals = editing ? [draft.tp1, draft.tp2, draft.tp3].some((v) => num(v) > 0) : false;
+  // Тейк (tp3) в основной вкладке, 2-й цели больше нет — «Цели» раскрываем ради 1-й цели.
+  const hasGoals = editing ? num(draft.tp1) > 0 : false;
   const hasExits = editing ? (Array.isArray(draft.exits) && draft.exits.length > 0) : false;
-  const hasAdvanced = editing ? !!(draft.strategyId || draft.session) : false;
+  const hasAdvanced = editing ? num(draft.feesPaid) > 0 : false;
   const goalsHint = h('span.adv-hint');
   const exitsHint = h('span.adv-hint');
-  const advHint = h('span.adv-hint');
   function syncAdvHints() {
-    const targets = [draft.tp1, draft.tp2, draft.tp3].map((v) => num(v)).filter((n) => n > 0);
+    const targets = [draft.tp1].map((v) => num(v)).filter((n) => n > 0);
     goalsHint.textContent = targets.length ? ' · ' + targets.join(' / ') : ' · не заданы';
     const closed = (draft.exits || []).filter((e) => num(e.price) > 0).length;
     exitsHint.textContent = closed ? ' · ' + closed : '';
-    const strat = state.strategies.find((s) => s.id === draft.strategyId);
-    const extra = [strat && strat.name, SESSION_LABEL[draft.session]].filter(Boolean);
-    advHint.textContent = extra.length ? ' · ' + extra.join(' · ') : '';
   }
 
-  const body = h('div.modal-body', {}, [
+  // Быстрое заполнение — не вкладкой и не в рамке, а обычным блоком сверху: скриншот
+  // и строка заполняют поля за ученика, поэтому должны быть видны сразу.
+  const quickBlock = editing ? null : h('div', {}, [
     ocrBlock,
-    editing ? null : h('div', {}, [
+    h('div', { style: 'margin-top:14px;' }, [
       h('div.section-label', { style: 'margin-bottom:6px;', text: 'Быстрый ввод (необязательно)' }),
       h('div.shorthand-box', {}, [shInput, shBtn]),
       shMsg,
     ]),
-    h('div.form-grid.three', {}, [
-      state.accounts.length > 1
-        ? field('accountId', 'Счёт', { type: 'select', options: state.accounts.map((a) => [a.id, a.name]) })
-        : null,
-      field('symbol', 'Пара', { mono: true, ph: 'BTCUSDT' }),
-      field('direction', 'Направление', { type: 'select', options: [['long', 'LONG'], ['short', 'SHORT']] }),
-      field('timeframe', 'Таймфрейм', { ph: '1h' }),
-      field('entry', 'Вход', { type: 'number', step: 'any', mono: true }),
-      field('initialStop', 'Стоп (первоначальный)', { type: 'number', step: 'any', mono: true, hint: '1R фиксируется здесь' }),
-      field('size', 'Размер позиции, $', { type: 'sizeUsd', step: 'any', mono: true, hint: 'долларовый объём позиции по цене входа; хранится в монетах — при смене входа число здесь пересчитается' }),
-      field('leverage', 'Плечо', { type: 'number', step: '1', mono: true }),
-      FEATURES.positionCalc ? field('riskPct', 'Риск, %', { type: 'number', step: '0.1', mono: true, hint: 'для расчёта размера' }) : null,
-      field('openedAt', 'Открыта', { type: 'datetime-local' }),
+  ]);
+
+  // Параметры сделки — вкладка НИЖЕ целей. При создании закрыта: при заполнении по
+  // скриншоту она только проверяется, а не заполняется с нуля. При редактировании
+  // раскрыта — там правят конкретные значения.
+  const paramsBlock = h('details.adv', { open: !!editing }, [
+    h('summary', {}, ['Параметры сделки']),
+    h('div.adv-body', {}, [
+      h('div.form-grid.three', {}, [
+        state.accounts.length > 1
+          ? field('accountId', 'Счёт', { type: 'select', options: state.accounts.map((a) => [a.id, a.name]) })
+          : null,
+        field('symbol', 'Пара *', { mono: true, ph: 'BTCUSDT' }),
+        field('direction', 'Направление *', { type: 'select', options: [['long', 'LONG'], ['short', 'SHORT']] }),
+        field('timeframe', 'Таймфрейм', { ph: '1h' }),
+        field('entry', 'Вход *', { type: 'number', step: 'any', mono: true }),
+        field('initialStop', 'Стоп *', { type: 'number', step: 'any', mono: true, hint: 'цена, где признаёшь ошибку' }),
+        field('tp3', 'Тейк', { type: 'number', step: 'any', mono: true, hint: 'куда целишься' }),
+        FEATURES.positionCalc ? field('riskPct', 'Риск, %', { type: 'number', step: '0.1', mono: true, hint: 'для расчёта размера' }) : null,
+      ]),
     ]),
+  ]);
+
+  // После авто-заполнения (скриншот или строка) раскрываем «Параметры сделки» и
+  // подкручиваем к ним — иначе ученик не видит, что именно подставилось.
+  function revealParams() {
+    paramsBlock.open = true;
+    paramsBlock.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  /** Не даём сохранить «молча»: раскрываем «Параметры сделки» и подсвечиваем пустые поля. */
+  function markMissing(keys) {
+    for (const [key, el] of Object.entries($)) {
+      const wrap = el.closest?.('.field');
+      if (wrap) wrap.classList.toggle('bad', keys.includes(key));
+    }
+    if (keys.some((k) => ['symbol', 'entry', 'initialStop'].includes(k))) {
+      paramsBlock.open = true;
+      paramsBlock.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }
+
+  // Раскладку задаём инлайном, а не только классом: у пользователей с кэшированным
+  // styles.css блоки вставали в несколько колонок вместо вертикальной стопки.
+  const body = h('div.modal-body', { style: 'display:flex;flex-direction:column;gap:18px;' }, [
+    quickBlock,
+    // Размер — всегда на виду и вне вкладки: это единственное поле, которое ученики
+    // пропускают, а без него сделка не считается.
+    h('div.form-grid', {}, [
+      field('size', 'Размер позиции, $ *', { type: 'sizeUsd', step: 'any', mono: true, hint: 'объём в долларах по цене входа' }),
+      field('openedAt', 'Открыта *', { type: 'datetime-local' }),
+    ]),
+    // Ссылка на график — на виду, а не в свёрнутом блоке: иначе про неё забывают,
+    // а наставнику без неё нечего разбирать.
+    h('div', {}, [
+      field('screenshot', 'Ссылка на график TradingView', {
+        ph: 'https://www.tradingview.com/x/...',
+        hint: 'в TradingView нажми Alt+S → «Скопировать ссылку» и вставь сюда',
+      }),
+    ]),
+    h('div.hint', { text: '* — обязательные поля. Остальное заполнять не нужно: оно только уточняет статистику.' }),
     // Свёрнутые блоки: цели и частичные закрытия по умолчанию закрыты, чтобы форма
     // была короче. Заголовок показывает сводку, а при редактировании сделки, где эти
     // данные уже есть, блок раскрывается сам — иначе ученик не увидит, что заполнено.
+    // Безубыток настройкой сделки больше не является: после фиксации 1-й цели стоп
+    // всегда переезжает в безубыток (см. breakevenAfterTp1: true в saveTrade).
     h('details.adv', { open: editing ? hasGoals : false }, [
-      h('summary', {}, ['Цели и перевод в безубыток', goalsHint]),
+      h('summary', {}, ['Цели', goalsHint]),
       h('div.adv-body', {}, [
         h('div.form-grid.three', {}, [
-          field('tp1', 'TP1', { type: 'number', step: 'any', mono: true }),
-          field('tp2', 'TP2', { type: 'number', step: 'any', mono: true }),
-          field('tp3', 'TP3 (финальная)', { type: 'number', step: 'any', mono: true }),
-          field('tp1Pct', 'Фиксация на TP1, %', { type: 'number', step: '1', mono: true }),
-          field('tp2Pct', 'Фиксация на TP2, %', { type: 'number', step: '1', mono: true }),
-          field('beBuffer', 'Буфер безубытка (цена)', { type: 'number', step: 'any', mono: true, hint: '0 = ровно вход' }),
+          field('tp1', '1 цель', { type: 'number', step: 'any', mono: true }),
+          field('tp1Pct', 'Фиксация на 1 цели, %', { type: 'number', step: '1', mono: true }),
         ]),
-        field('breakevenAfterTp1', 'После TP1 переносить стоп в безубыток', { type: 'checkbox' }),
       ]),
     ]),
-    h('details.adv', { open: editing ? hasExits : false }, [
+    paramsBlock,
+    // Закрытия и комиссии при создании сделки не нужны: сделка только открылась,
+    // а комиссия известна после закрытия (её вписывают в форме закрытия).
+    // В редактировании оба блока остаются — иначе не поправить частичные выходы.
+    editing ? h('details.adv', { open: hasExits }, [
       h('summary', {}, ['Частичные закрытия (факт)', exitsHint]),
       h('div.adv-body', {}, [exitsBox]),
-    ]),
-    h('details.adv', { open: editing ? hasAdvanced : false }, [
-      h('summary', {}, ['Дополнительно', advHint]),
+    ]) : null,
+    editing ? h('details.adv', { open: hasAdvanced }, [
+      h('summary', {}, ['Всё остальное — необязательно']),
       h('div.adv-body', {}, [
         h('div.form-grid.three', {}, [
-          field('strategyId', 'Стратегия', { type: 'select', options: stratOptions }),
-          field('session', 'Сессия', { type: 'select', options: SESSION_OPTIONS }),
+          // Плечо нужно только сборке с калькулятором позиции: там от него зависят
+          // маржа и цена ликвидации. В сборке без калькулятора оно ни на что не влияет,
+          // поэтому поля нет — в сделку пишется значение из настроек.
+          FEATURES.positionCalc ? field('leverage', 'Плечо', { type: 'number', step: '1', mono: true, hint: 'нужно для маржи и ликвидации' }) : null,
+          field('feesPaid', 'Комиссии по факту, $', { type: 'number', step: '0.01', mono: true, hint: 'сумма с биржи за всю сделку: вход + выходы + фандинг' }),
         ]),
       ]),
-    ]),
-    h('div.form-grid.three', {}, [
-      field('feesPaid', 'Комиссии по факту, $', { type: 'number', step: '0.01', mono: true }),
-      field('screenshot', 'Ссылка на график TradingView (наставник увидит её в сделке)', { span2: true, ph: 'https://www.tradingview.com/x/...' }),
-      field('notes', 'Заметки', { type: 'textarea', span2: true }),
-    ]),
+    ]) : null,
+    field('notes', 'Заметки', { type: 'textarea', span2: true }),
     planPanel,
   ]);
 
@@ -1576,7 +1581,7 @@ function openTradeForm(id) {
         h('span.card-note', { text: editing ? `id ${editing.id.slice(0, 8)}` : 'черновик — не сохранён' }),
         h('div', { style: 'display:flex;gap:8px;' }, [
           h('button.btn.btn-ghost', { onclick: closeModal }, ['Отмена']),
-          h('button.btn.btn-primary', { onclick: () => saveTrade(draft, editing) }, [
+          h('button.btn.btn-primary', { onclick: () => saveTrade(draft, editing, markMissing) }, [
             h('span', { html: svgIcon(ICONS.check) }),
             editing ? 'Сохранить' : 'Проверил — записать',
           ]),
@@ -1604,16 +1609,22 @@ function num(v) {
   return Number.isFinite(n) ? n : NaN;
 }
 
-async function saveTrade(draft, editing) {
-  const errs = [];
-  if (!draft.symbol) errs.push('пара');
-  if (!(num(draft.entry) > 0)) errs.push('вход');
-  if (!(num(draft.initialStop) > 0)) errs.push('стоп');
-  if (!(num(draft.size) > 0)) errs.push('размер');
+/**
+ * @param {Function} [onInvalid] — вызывается со списком ключей незаполненных полей,
+ *   чтобы форма раскрыла «Параметры сделки» и подсветила их (иначе ученик ищет поля вслепую).
+ */
+async function saveTrade(draft, editing, onInvalid) {
+  const missing = [];
+  if (!draft.symbol) missing.push('symbol');
+  if (!(num(draft.entry) > 0)) missing.push('entry');
+  if (!(num(draft.initialStop) > 0)) missing.push('initialStop');
+  if (!(num(draft.size) > 0)) missing.push('size');
   const openedAtIso = F.fromDatetimeLocal(draft.openedAt);
-  if (!openedAtIso) errs.push('дата открытия');
-  if (errs.length) {
-    toast('Заполните: ' + errs.join(', '));
+  if (!openedAtIso) missing.push('openedAt');
+  if (missing.length) {
+    const LABEL = { symbol: 'пара', entry: 'вход', initialStop: 'стоп', size: 'размер', openedAt: 'дата открытия' };
+    onInvalid?.(missing);
+    toast('Заполните: ' + missing.map((k) => LABEL[k]).join(', '));
     return;
   }
   const chartUrl = safeHttpUrl(draft.screenshot);
@@ -1637,6 +1648,8 @@ async function saveTrade(draft, editing) {
       at: F.fromDatetimeLocal(e.at) || new Date().toISOString(),
     }));
 
+  // Стратегия/сессия убраны из формы, но у старых сделок они есть: при редактировании
+  // сохраняем то, что было, иначе правка одной цены затирала бы исторические метки.
   const strat = state.strategies.find((s) => s.id === draft.strategyId);
   const payload = {
     ...(draft.accountId ? { accountId: draft.accountId } : {}),
@@ -1651,7 +1664,7 @@ async function saveTrade(draft, editing) {
     tp1, tp2, tp3,
     tp1Pct: num(draft.tp1Pct) || undefined,
     tp2Pct: num(draft.tp2Pct) || undefined,
-    breakevenAfterTp1: !!draft.breakevenAfterTp1,
+    breakevenAfterTp1: true, // стоп всегда в БУ после фиксации 1-й цели
     beBuffer: num(draft.beBuffer) || 0,
     exits,
     plannedEntry: entry,
@@ -1661,7 +1674,7 @@ async function saveTrade(draft, editing) {
     currentPrice: num(draft.currentPrice) > 0 ? num(draft.currentPrice) : undefined,
     feesPaid: num(draft.feesPaid) > 0 ? num(draft.feesPaid) : 0,
     strategyId: draft.strategyId || null,
-    strategyName: strat?.name,
+    strategyName: strat?.name ?? draft.strategyName,
     session: draft.session || undefined,
     notes: draft.notes || undefined,
     // первая ссылка — поле формы (пустое поле = ссылку убрали); остальные, если есть, не трогаем
@@ -1689,14 +1702,15 @@ function openCloseForm(t) {
   const rem = r.openSize;
   closeModal();
   formModal(`Закрыть остаток ${t.symbol} (${F.num(rem)})`, [
-    { id: 'c-kind', label: 'Тип', type: 'select', options: [['tp3', 'TP3 / финальная цель'], ['be', 'Безубыток'], ['stop', 'Стоп'], ['manual', 'Ручное']] },
+    { id: 'c-kind', label: 'Тип', type: 'select', options: [['tp3', 'Тейк / финальная цель'], ['be', 'Безубыток'], ['stop', 'Стоп'], ['manual', 'Ручное']] },
     { id: 'c-exit', label: 'Цена', type: 'number', step: 'any', value: t.tp3 ?? '' },
-    { id: 'c-size', label: 'Объём (по умолчанию весь остаток)', type: 'number', step: 'any', value: rem },
     { id: 'c-date', label: 'Время', type: 'datetime-local', value: F.toDatetimeLocal() },
-    { id: 'c-fees', label: 'Итоговые комиссии по сделке, $', type: 'number', step: '0.01', value: t.feesPaid ?? '' },
+    { id: 'c-fees', label: 'Комиссии за всю сделку, $ (с биржи — вместе с фандингом)', type: 'number', step: '0.01', value: t.feesPaid ?? '' },
   ], async (v) => {
     const price = parseFloat(v['c-exit']);
-    const size = parseFloat(v['c-size']) || rem;
+    // Объём не спрашиваем: закрывается весь остаток. Частичное закрытие — через
+    // редактор сделки, там выходы правятся поштучно.
+    const size = rem;
     if (!(price > 0)) return toast('Укажите цену');
     const exits = [...(t.exits || []), { kind: v['c-kind'], price, size, at: F.fromDatetimeLocal(v['c-date']) || new Date().toISOString() }];
     await store.updateTrade(t.id, {

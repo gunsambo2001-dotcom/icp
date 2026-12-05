@@ -85,8 +85,11 @@ export function blendedPlannedR(trade) {
   const risk = Math.abs(entry - stop) * size;
   if (!risk) return null;
 
-  const p1 = frac(trade.tp1Pct);
-  const p2 = frac(trade.tp2Pct);
+  // Процент фиксации учитывается только если цена этой цели реально задана.
+  // Иначе сценарий «заполнена одна цель» отдавал бы на финальную цель лишь
+  // остаток (1 − 40% − 30% = 30%) и занижал плановый R в разы.
+  const p1 = trade.tp1 > 0 ? frac(trade.tp1Pct) : 0;
+  const p2 = trade.tp2 > 0 ? frac(trade.tp2Pct) : 0;
   const legs = [];
   if (trade.tp1 > 0 && p1 > 0) legs.push([trade.tp1, size * p1]);
   if (trade.tp2 > 0 && p2 > 0) legs.push([trade.tp2, size * p2]);

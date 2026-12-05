@@ -18,6 +18,7 @@ import { joinThousandsSpaces } from './pipeline/join-thousands.js';
 import { normalizePair } from './pipeline/normalize-pair.js';
 import { detectDirection } from './pipeline/direction.js';
 import { FIELD_BY_BUCKET } from './pipeline/classify-color.js';
+import { readPriceScale, filterByScale } from './pipeline/price-scale.js';
 import { pickBestCandidate, crossFieldSanity, checkDirectionLevels, downgrade } from './result.js';
 
 const DIGIT_WHITELIST = '0123456789.,-+%()';
@@ -63,24 +64,50 @@ export async function recognizeScreenshot(image) {
   const candidatesByField = { entry: [], stop: [], target: [] };
   const debugBands = [];
 
+  // 1) Читаем все плашки. Нормализуем позже: якорь десятичных знаков может
+  // понадобиться вывести из самих плашек (см. ниже).
+  const reads = [];
   for (const band of bands) {
     const field = FIELD_BY_BUCKET[band.bucket];
     const inRange = band.heightPx >= profile.normalHeightMin && band.heightPx <= profile.normalHeightMax;
     if (!field || !inRange) continue; // не наш бакет, шум или многострочный «текущая цена»
 
     const { rawText, ocrConfidence, cropDataUrl } = await ocrBand(image, digitWorker, band);
-    debugBands.push({ ...band, field, rawText, ocrConfidence });
-    if (!rawText) continue;
+    reads.push({ band, field, rawText, ocrConfidence, cropDataUrl });
+  }
+  // Если на всём скриншоте не нашлось ни одного числа с разделителем (якорь
+  // не определился), берём количество знаков после запятой из самих плашек:
+  // на одном графике у всех цен оно одинаковое. Без этого «465505» оставалось
+  // нераспознанным, и цель молча пропадала.
+  const decimalDigits = decimalAnchor.decimalDigits ?? inferDecimalDigits(reads.map((r) => r.rawText));
 
-    const { value, guessedSeparator, hadStrayChars, cleanText } = normalizePriceText(rawText, decimalAnchor.decimalDigits);
+  for (const r of reads) {
+    debugBands.push({ ...r.band, field: r.field, rawText: r.rawText, ocrConfidence: r.ocrConfidence, cropDataUrl: r.cropDataUrl });
+    if (!r.rawText) continue;
+
+    const { value, guessedSeparator, hadStrayChars, cleanText } = normalizePriceText(r.rawText, decimalDigits);
     if (value == null) continue;
 
-    candidatesByField[field].push({
-      value, rawText, ocrConfidence, guessedSeparator, hadStrayChars,
+    candidatesByField[r.field].push({
+      value, rawText: r.rawText, ocrConfidence: r.ocrConfidence, guessedSeparator, hadStrayChars,
       digitCount: (cleanText.match(/\d/g) || []).length,
-      heightPx: band.heightPx, yCenter: (band.y0 + band.y1) / 2, cropDataUrl,
+      heightPx: r.band.heightPx, yCenter: (r.band.y0 + r.band.y1) / 2, cropDataUrl: r.cropDataUrl,
     });
   }
+
+  // Проверка по шкале цен: плашка, чья цифра не совпадает с ценой на своей
+  // высоте, — чужой элемент (объём, RSI, метка индикатора). Если ось прочитать
+  // не удалось, проверка не применяется и всё работает как раньше.
+  const priceScale = await readPriceScale(image, digitWorker, bands);
+  const droppedByScale = [];
+  if (priceScale) {
+    for (const key of Object.keys(candidatesByField)) {
+      const { kept, dropped } = filterByScale(candidatesByField[key], priceScale);
+      candidatesByField[key] = kept;
+      for (const d of dropped) droppedByScale.push({ field: key, value: d.value, rawText: d.rawText, expected: d.expected });
+    }
+  }
+
   await digitWorker.terminate();
 
   // Entry обычно однозначнее (серый бакет реже встречается где-то ещё на
@@ -134,8 +161,26 @@ export async function recognizeScreenshot(image) {
     direction: directionField(entryC, stopC, directionNotes),
     timeframe: headerField(header.timeframe),
     crossFieldSanity: sanity,
-    debug: { bandsFound: debugBands, decimalAnchor, magnitudeRef },
+    debug: { bandsFound: debugBands, decimalAnchor, decimalDigits, magnitudeRef, priceScale, droppedByScale },
   };
+}
+
+/**
+ * Сколько знаков после запятой у цен на этой картинке — по самим плашкам:
+ * берём самое частое дробное окончание. Нужно, когда общий якорь по тексту
+ * скриншота не определился (тогда «465505» не разбиралось и цель пропадала).
+ */
+function inferDecimalDigits(texts) {
+  const counts = new Map();
+  for (const t of texts) {
+    const m = String(t || '').trim().match(/[.,](\d+)$/);
+    if (!m) continue;
+    const n = m[1].length;
+    counts.set(n, (counts.get(n) || 0) + 1);
+  }
+  let best = null, bestCount = 0;
+  for (const [n, c] of counts) if (c > bestCount) { best = n; bestCount = c; }
+  return best;
 }
 
 function applyFlag(candidate, reason) {

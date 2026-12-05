@@ -13,7 +13,10 @@
 //
 // Процент изменения («+0,08%») исключаем явно: его точность отображения не
 // связана с точностью цены и на разных скриншотах не совпадает с ней.
-const NUMBER_WITH_SEPARATOR = /\d{1,6}[.,]\d{1,8}/g;
+// Формат зависит от локали TradingView: «43 879,0» (рус) и «43,879.0» (англ,
+// запятая = тысячи). Поэтому в токене допускаем группы тысяч и десятичный
+// разделитель считаем ПОСЛЕДНИМ.
+const NUMBER_WITH_SEPARATOR = /\d{1,3}(?:[.,]\d{3})+[.,]\d{1,8}|\d{1,6}[.,]\d{1,8}/g;
 
 export function detectDecimalAnchor(fullText) {
   const matches = [];
@@ -23,7 +26,7 @@ export function detectDecimalAnchor(fullText) {
     const token = m[0];
     const afterIdx = re.lastIndex;
     if (fullText[afterIdx] === '%') continue; // сумма% — точность не связана с ценой
-    const sepIdx = token.search(/[.,]/);
+    const sepIdx = Math.max(token.lastIndexOf('.'), token.lastIndexOf(','));
     matches.push({ token, decimalDigits: token.length - sepIdx - 1 });
   }
 
