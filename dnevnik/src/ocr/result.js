@@ -50,6 +50,11 @@ export function scoreField(signals, profile) {
     notes.push('значение не совпало со шкалой цен — возможно, это не плашка сделки, проверьте вручную');
   }
 
+  if (signals.geoFixed) {
+    level = downgrade(level);
+    notes.push('цифра на плашке прочитана с ошибкой — значение восстановлено по геометрии инструмента, сверьте с графиком');
+  }
+
   return { level, notes };
 }
 

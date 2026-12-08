@@ -255,20 +255,44 @@ export async function recognizeScreenshot(image) {
     const cStop = nearestIn(candidatesByField.stop, positionBox.lossEdgeY);
     const cTarget = nearestIn(candidatesByField.target, positionBox.profitEdgeY, [cEntry, cStop]);
     if (cEntry && cStop && cTarget) {
-      candidatesByField.entry = [cEntry];
-      candidatesByField.stop = [cStop];
-      candidatesByField.target = [cTarget];
+      // Сверка с геометрией: цена на графике линейна по высоте, поэтому каждый
+      // уровень предсказывается по двум другим и краям зон. Так ловится ошибка
+      // распознавания, которую не видно по структуре числа: на SOL-мобильном
+      // стоп «58,327» прочитался как «98,327» (5→9), а по геометрии выходит
+      // 58 324,5 — расхождение с прочитанным 68%. Правильные уровни совпадают
+      // с предсказанием в пределах долей процента, поэтому порог 8% безопасен.
+      const levels = { entry: cEntry, stop: cStop, target: cTarget };
+      const edgeY = {
+        entry: positionBox.boundaryY,
+        stop: positionBox.lossEdgeY,
+        target: positionBox.profitEdgeY,
+      };
+      for (const key of ['entry', 'stop', 'target']) {
+        const [aKey, bKey] = ['entry', 'stop', 'target'].filter((k) => k !== key);
+        const a = { y: edgeY[aKey], v: levels[aKey].value };
+        const b = { y: edgeY[bKey], v: levels[bKey].value };
+        if (!(b.y !== a.y) || !(a.v > 0) || !(b.v > 0)) continue;
+        const implied = a.v + ((b.v - a.v) / (b.y - a.y)) * (edgeY[key] - a.y);
+        if (!(implied > 0)) continue;
+        if (Math.abs(levels[key].value - implied) / implied > 0.08) {
+          const decimals = levels[key].decimals;
+          levels[key] = { ...levels[key], value: Number(implied.toFixed(decimals ?? 2)), geoFixed: true };
+        }
+      }
+      candidatesByField.entry = [levels.entry];
+      candidatesByField.stop = [levels.stop];
+      candidatesByField.target = [levels.target];
       // Ищем первую цель среди плашек-целей, лежащих между входом и финальным
       // тейком (сторона зависит от направления).
       const between = allCandidates.filter((c) => {
-        if (c === cEntry || c === cStop || c === cTarget) return false;
         if (c.field !== 'target') return false;
+        if ([levels.entry, levels.stop, levels.target].some((l) => Math.abs(l.yCenter - c.yCenter) < 1)) return false;
         return positionBox.direction === 'long'
-          ? c.yCenter < cEntry.yCenter && c.yCenter > cTarget.yCenter
-          : c.yCenter > cEntry.yCenter && c.yCenter < cTarget.yCenter;
+          ? c.yCenter < levels.entry.yCenter && c.yCenter > levels.target.yCenter
+          : c.yCenter > levels.entry.yCenter && c.yCenter < levels.target.yCenter;
       });
       firstTargetC = between.sort(
-        (a, b) => Math.abs(a.yCenter - cEntry.yCenter) - Math.abs(b.yCenter - cEntry.yCenter),
+        (a, b) => Math.abs(a.yCenter - levels.entry.yCenter) - Math.abs(b.yCenter - levels.entry.yCenter),
       )[0] ?? null;
     }
   }
