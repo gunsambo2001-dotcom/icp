@@ -198,22 +198,24 @@ export async function recognizeScreenshot(image) {
 
   // Первая цель: ближайшая к входу ПРИБЫЛЬНАЯ плашка, не совпадающая с краем
   // бокса. На реальных графиках внутри прибыльной зоны часто нарисована линия
-  // (0,002531 на Pumpfun, 0,04666 на DOGE, 45 418,7 на BTC) — это первая цель,
-  // а край бокса — финальный тейк. Нужны обе: раньше брали только одну и
-  // выходило либо «тейк не видит», либо «цели нет».
+  // (0,002531 на Pumpfun, 0,04666 на DOGE, 47 473,9 на BTC-мобильном) — это
+  // первая цель, а край бокса — финальный тейк. Нужны обе: раньше брали только
+  // одну и выходило либо «тейк не видит», либо «цели нет».
   let firstTargetC = null;
   if (positionBox) {
-    const used = new Set();
-    const nearest = (y) => {
-      const pick = [...allCandidates]
-        .filter((c) => !used.has(c))
-        .sort((a, b) => Math.abs(a.yCenter - y) - Math.abs(b.yCenter - y))[0];
-      if (pick) used.add(pick);
-      return pick;
-    };
-    const cEntry = nearest(positionBox.boundaryY);
-    const cStop = nearest(positionBox.lossEdgeY);
-    const cTarget = nearest(positionBox.profitEdgeY);
+    // ВХОД — всегда СЕРАЯ плашка. Это подтверждено на всех проверенных
+    // графиках (BTC/ETH/SOL/DOGE, desktop и mobile): серая подпись стоит на
+    // линии входа. Привязка входа к границе заливки ошибалась, когда граница
+    // детектировалась со сдвигом: на BTC-мобильном за вход принималась зелёная
+    // 47 473,9, хотя это ПЕРВАЯ ЦЕЛЬ, а вход — серая 47 150,7.
+    const nearestIn = (list, y, exclude = []) => list
+      .filter((c) => !exclude.includes(c))
+      .sort((a, b) => Math.abs(a.yCenter - y) - Math.abs(b.yCenter - y))[0] ?? null;
+
+    const cEntry = nearestIn(candidatesByField.entry, positionBox.boundaryY)
+      ?? nearestIn(allCandidates, positionBox.boundaryY);
+    const cStop = nearestIn(candidatesByField.stop, positionBox.lossEdgeY);
+    const cTarget = nearestIn(candidatesByField.target, positionBox.profitEdgeY, [cEntry, cStop]);
     if (cEntry && cStop && cTarget) {
       candidatesByField.entry = [cEntry];
       candidatesByField.stop = [cStop];
