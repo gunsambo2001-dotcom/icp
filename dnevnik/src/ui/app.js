@@ -1362,7 +1362,9 @@ function openTradeForm(id) {
     setField('entry', result.entry);
     setField('initialStop', result.stop);
     setField('tp3', result.target);
-    setField('timeframe', result.timeframe);
+    // Таймфрейм из скриншота не подставляем: в заголовке графика он угадывается
+    // ненадёжно (принимал «365 H» из Renko за таймфрейм), а поле в форме
+    // заполняется руками. Направление и цены — то, ради чего вообще нужен OCR.
     draft.source = 'screenshot';
     refreshPlan();
     renderExits();
@@ -1371,14 +1373,16 @@ function openTradeForm(id) {
     const badge = { high: '🟢', medium: '🟡', low: '🔴' };
     const rows = [
       ['Пара', result.pair], ['Направление', result.direction], ['Вход', result.entry],
-      ['Стоп', result.stop], ['Тейк (TP3)', result.target], ['Таймфрейм', result.timeframe],
+      ['Стоп', result.stop], ['Тейк (TP3)', result.target],
     ];
     mount(
       ocrSummary,
       h('div', { style: 'display:flex;flex-direction:column;gap:3px;font-size:12.5px;margin-top:8px;' }, [
         ...rows.map(([label, f]) => h('div', {}, [
           `${f ? badge[f.confidence] || '⬜' : '⬜'} ${label}: `,
-          h('b', { text: f ? String(f.value) : '— не найдено —' }),
+          // display — строка в том виде, как на графике («27 395,00»). Без неё
+          // сводка показывала «27395», и это читалось как «OCR потерял запятую».
+          h('b', { text: f ? (f.display ?? String(f.value)) : '— не найдено —' }),
           f?.notes?.length ? h('div', { style: 'color:var(--muted);font-size:11px;', text: f.notes.join('; ') }) : null,
         ])),
         h('div.hint', { style: 'margin-top:4px;', text: 'Даже 🟢 не гарантирует правильность — проверьте все поля ниже перед сохранением.' }),

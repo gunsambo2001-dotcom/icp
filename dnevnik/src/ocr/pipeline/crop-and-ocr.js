@@ -16,12 +16,25 @@ const UPSCALE = 7;
 // цифр), пробуем соседние масштабы и берём чтение, где цифр больше. На реальном
 // снапшоте BTC цель на x7 возвращалась то «45548,0», то пустой строкой —
 // единичное чтение нестабильно, повтор на другом масштабе это лечит.
+//
+// ВАЖНО ПРО ПУСТУЮ СТРОКУ: на снапшоте DOGE (плашка 0,05448) Tesseract на одной
+// машине стабильно возвращал пустую строку на всех масштабах, и стоп пропадал
+// целиком. Пустая строка — это не «нет текста», а провал сегментации, поэтому в
+// конце списка есть попытки с белым полем вокруг вырезки: Tesseract нужно поле,
+// чтобы отделить строку от края.
 const FALLBACK_SCALES = [5, 9, 14];
+const EXTRA_ATTEMPTS = [
+  ...FALLBACK_SCALES.map((scale) => ({ scale })),
+  { scale: UPSCALE, binarize: true },
+  { scale: UPSCALE, binarize: true, pad: 6 },
+  { scale: 10, binarize: true, pad: 6 },
+  { scale: UPSCALE, pad: 6 },
+];
 const MIN_DIGITS = 3;
 
 const digitCount = (s) => (String(s || '').match(/\d/g) || []).length;
 
-async function readAt(image, worker, band, scale, opts) {
+async function readAt(image, worker, band, scale, opts = {}) {
   const w = band.x1 - band.x0, h = band.y1 - band.y0;
   const cropDataUrl = await image.cropDataUrl(band.x0, band.y0, w, h, scale, opts);
   const { data } = await worker.recognize(cropDataUrl);
@@ -45,10 +58,15 @@ export async function ocrBand(image, worker, band) {
   // поэтому перечитываем плашку другими способами и предпочитаем чтение,
   // где разделитель сохранился.
   const reads = [first];
-  for (const scale of FALLBACK_SCALES) reads.push(await readAt(image, worker, band, scale));
-  reads.push(await readAt(image, worker, band, UPSCALE, { binarize: true }));
+  for (const opts of EXTRA_ATTEMPTS) {
+    reads.push(await readAt(image, worker, band, opts.scale, opts));
+    // Как только появилось полноценное чтение — дальше не тратим время.
+    const last = reads[reads.length - 1];
+    if (digitCount(last.rawText) >= MIN_DIGITS && hasSeparator(last.rawText)) break;
+  }
 
   const withSep = reads.filter((r) => hasSeparator(r.rawText) && digitCount(r.rawText) >= MIN_DIGITS);
-  const pool = withSep.length ? withSep : reads;
+  const nonEmpty = reads.filter((r) => digitCount(r.rawText) > 0);
+  const pool = withSep.length ? withSep : (nonEmpty.length ? nonEmpty : reads);
   return pool.reduce((best, r) => (digitCount(r.rawText) > digitCount(best.rawText) ? r : best), pool[0]);
 }

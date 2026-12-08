@@ -10,7 +10,7 @@ import { createWorker } from 'tesseract.js';
 import { detectFormat } from './detect-format.js';
 import { findColorBands } from './pipeline/color-bands.js';
 import { ocrBand } from './pipeline/crop-and-ocr.js';
-import { normalizePriceText } from './pipeline/normalize.js';
+import { normalizePriceText, formatPrice } from './pipeline/normalize.js';
 import { parseHeader } from './pipeline/parse-header.js';
 import { detectDecimalAnchor } from './pipeline/decimal-anchor.js';
 import { buildMagnitudeReference, checkMagnitude } from './pipeline/magnitude-anchor.js';
@@ -19,6 +19,7 @@ import { normalizePair } from './pipeline/normalize-pair.js';
 import { detectDirection } from './pipeline/direction.js';
 import { FIELD_BY_BUCKET } from './pipeline/classify-color.js';
 import { readPriceScale, filterByScale } from './pipeline/price-scale.js';
+import { findPositionBox } from './pipeline/position-box.js';
 import { pickBestCandidate, crossFieldSanity, checkDirectionLevels, downgrade } from './result.js';
 
 const DIGIT_WHITELIST = '0123456789.,-+%()';
@@ -36,11 +37,31 @@ const BROWSER_WORKER_OPTIONS = IS_NODE ? undefined : {
 const newWorker = () => createWorker('eng', 1, BROWSER_WORKER_OPTIONS);
 
 /**
+ * Пороги профиля заданы в пикселях для конкретной ширины скриншота. Телефоны
+ * дают то 573, то 1140 px по ширине, и при 1140 плашка входа высотой 54 px не
+ * проходила фильтр «не выше 40» — вход и стоп пропадали целиком.
+ * Пересчитываем высоты пропорционально; профили без referenceWidth не трогаем.
+ */
+function scaleProfileToWidth(profile, width) {
+  const ref = profile.referenceWidth;
+  if (!ref || !width) return profile;
+  const k = width / ref;
+  if (!Number.isFinite(k) || k <= 0 || Math.abs(k - 1) < 0.05) return profile;
+  return {
+    ...profile,
+    normalHeightMin: Math.max(6, Math.round(profile.normalHeightMin * k)),
+    normalHeightMax: Math.max(10, Math.round(profile.normalHeightMax * k)),
+  };
+}
+
+/**
  * @param {{width:number, height:number, getPixel:Function, cropDataUrl:Function, fullDataUrl:Function}} image
  *        — см. adapters/node-image.js (тесты) или adapters/browser-image.js (приложение)
  */
 export async function recognizeScreenshot(image) {
-  const { profile, formatConfident, scores } = detectFormat(image.width, image.height);
+  const detected = detectFormat(image.width, image.height);
+  const { formatConfident, scores } = detected;
+  const profile = scaleProfileToWidth(detected.profile, image.width);
 
   // Полнотекстовый проход по всей картинке — используется и для заголовка
   // (пара/направление/таймфрейм), и как источник якоря количества знаков
@@ -75,24 +96,48 @@ export async function recognizeScreenshot(image) {
     const { rawText, ocrConfidence, cropDataUrl } = await ocrBand(image, digitWorker, band);
     reads.push({ band, field, rawText, ocrConfidence, cropDataUrl });
   }
+
+  // 1b) Повтор для плашек, которые не прочитались с первого раза. Пустая строка
+  // от Tesseract — это провал сегментации, а не «текста нет», и он зависит от
+  // машины: на снапшоте DOGE стоп 0,05448 на одной машине читался, на другой
+  // возвращал пустую строку, и вместо стопа подставлялся жёлтый RSI 31,03.
+  // Ко второму кругу воркер уже прогрет, поэтому перечитываем один раз в конце.
+  for (const r of reads) {
+    if (r.rawText) continue;
+    const retry = await ocrBand(image, digitWorker, r.band);
+    if (retry.rawText) {
+      r.rawText = retry.rawText;
+      r.ocrConfidence = retry.ocrConfidence;
+      r.cropDataUrl = retry.cropDataUrl;
+    }
+  }
   // Если на всём скриншоте не нашлось ни одного числа с разделителем (якорь
   // не определился), берём количество знаков после запятой из самих плашек:
   // на одном графике у всех цен оно одинаковое. Без этого «465505» оставалось
   // нераспознанным, и цель молча пропадала.
   const decimalDigits = decimalAnchor.decimalDigits ?? inferDecimalDigits(reads.map((r) => r.rawText));
 
-  for (const r of reads) {
-    debugBands.push({ ...r.band, field: r.field, rawText: r.rawText, ocrConfidence: r.ocrConfidence, cropDataUrl: r.cropDataUrl });
-    if (!r.rawText) continue;
+  const parsedReads = reads.map((r) => ({ r, norm: r.rawText ? normalizePriceText(r.rawText, decimalDigits) : null }));
+  // Знак десятичного разделителя один на весь график (локаль TradingView). Нужен
+  // для показа: число 27395 само по себе не говорит, писать «27 395,00» или
+  // «27,395.00», а в форме это выглядит как «OCR потерял запятую».
+  const chartDecimalChar = parsedReads.map((p) => p.norm?.decimalChar).find(Boolean) ?? ',';
 
-    const { value, guessedSeparator, hadStrayChars, cleanText } = normalizePriceText(r.rawText, decimalDigits);
-    if (value == null) continue;
+  const allCandidates = [];
+  for (const { r, norm } of parsedReads) {
+    debugBands.push({ ...r.band, field: r.field, rawText: r.rawText, ocrConfidence: r.ocrConfidence, cropDataUrl: r.cropDataUrl, value: norm?.value ?? null, display: norm ? formatPrice(norm.value, norm.decimals, norm.decimalChar ?? chartDecimalChar) : null });
+    if (!norm || norm.value == null) continue;
 
-    candidatesByField[r.field].push({
+    const { value, guessedSeparator, hadStrayChars, cleanText } = norm;
+    const candidate = {
       value, rawText: r.rawText, ocrConfidence: r.ocrConfidence, guessedSeparator, hadStrayChars,
+      decimals: norm.decimals, decimalChar: norm.decimalChar ?? chartDecimalChar,
       digitCount: (cleanText.match(/\d/g) || []).length,
       heightPx: r.band.heightPx, yCenter: (r.band.y0 + r.band.y1) / 2, cropDataUrl: r.cropDataUrl,
-    });
+      field: r.field,
+    };
+    allCandidates.push(candidate);
+    candidatesByField[r.field].push(candidate);
   }
 
   // Проверка по шкале цен: плашка, чья цифра не совпадает с ценой на своей
@@ -103,12 +148,69 @@ export async function recognizeScreenshot(image) {
   if (priceScale) {
     for (const key of Object.keys(candidatesByField)) {
       const { kept, dropped } = filterByScale(candidatesByField[key], priceScale);
+      // Шкала построена по приблизительной оси (на разных машинах её удаётся
+      // прочитать то точнее, то грубее). Одного этого не хватает, чтобы оставить
+      // поле пустым: если отсев убрал ВСЕ кандидаты, но лучший из них расходится
+      // с осью не катастрофически, оставляем его с пометкой «проверьте».
+      // Иначе на одном браузере стоп находится, а на другом то же самое поле
+      // оказывается «не найдено» — ровно так и случилось на снапшоте DOGE.
+      if (!kept.length && dropped.length) {
+        const best = [...dropped].sort((a, b) => (a.deviation ?? 1) - (b.deviation ?? 1))[0];
+        if ((best.deviation ?? 1) <= 0.15) {
+          kept.push({ ...best, scaleUncertain: true });
+          dropped.splice(dropped.indexOf(best), 1);
+        }
+      }
       candidatesByField[key] = kept;
       for (const d of dropped) droppedByScale.push({ field: key, value: d.value, rawText: d.rawText, expected: d.expected });
     }
   }
 
   await digitWorker.terminate();
+
+  // Геометрия самого инструмента: залитые убыточная и прибыльная зоны дают
+  // точные уровни входа (граница зон), стопа и цели (дальние края). Это
+  // главнее цвета и близости к входу: нарисованная вручную линия внутри бокса
+  // тоже имеет подпись с ценой и раньше принималась за тейк — ровно так
+  // случилось на DOGE (0,04666 вместо 0,04210) и Pumpfun (0,002531 вместо
+  // 0,002943).
+  const positionBox = findPositionBox(image);
+  // Первая цель: ближайшая к входу ПРИБЫЛЬНАЯ плашка, не совпадающая с краем
+  // бокса. На реальных графиках внутри прибыльной зоны часто нарисована линия
+  // (0,002531 на Pumpfun, 0,04666 на DOGE, 45 418,7 на BTC) — это первая цель,
+  // а край бокса — финальный тейк. Нужны обе: раньше брали только одну и
+  // выходило либо «тейк не видит», либо «цели нет».
+  let firstTargetC = null;
+  if (positionBox) {
+    const used = new Set();
+    const nearest = (y) => {
+      const pick = [...allCandidates]
+        .filter((c) => !used.has(c))
+        .sort((a, b) => Math.abs(a.yCenter - y) - Math.abs(b.yCenter - y))[0];
+      if (pick) used.add(pick);
+      return pick;
+    };
+    const cEntry = nearest(positionBox.boundaryY);
+    const cStop = nearest(positionBox.lossEdgeY);
+    const cTarget = nearest(positionBox.profitEdgeY);
+    if (cEntry && cStop && cTarget) {
+      candidatesByField.entry = [cEntry];
+      candidatesByField.stop = [cStop];
+      candidatesByField.target = [cTarget];
+      // Ищем первую цель среди плашек-целей, лежащих между входом и финальным
+      // тейком (сторона зависит от направления).
+      const between = allCandidates.filter((c) => {
+        if (c === cEntry || c === cStop || c === cTarget) return false;
+        if (c.field !== 'target') return false;
+        return positionBox.direction === 'long'
+          ? c.yCenter < cEntry.yCenter && c.yCenter > cTarget.yCenter
+          : c.yCenter > cEntry.yCenter && c.yCenter < cTarget.yCenter;
+      });
+      firstTargetC = between.sort(
+        (a, b) => Math.abs(a.yCenter - cEntry.yCenter) - Math.abs(b.yCenter - cEntry.yCenter),
+      )[0] ?? null;
+    }
+  }
 
   // Entry обычно однозначнее (серый бакет реже встречается где-то ещё на
   // скриншоте случайно) — резолвим его первым, а Stop/Target при выборе
@@ -157,11 +259,14 @@ export async function recognizeScreenshot(image) {
     entry: toField(entryC),
     stop: toField(stopC),
     target: toField(targetC),
+    // Первая цель (ближняя линия внутри прибыльной зоны), если она нарисована.
+    // target — финальный тейк по краю инструмента.
+    target1: toField(firstTargetC),
     pair: pairField(header.pair),
     direction: directionField(entryC, stopC, directionNotes),
     timeframe: headerField(header.timeframe),
     crossFieldSanity: sanity,
-    debug: { bandsFound: debugBands, decimalAnchor, decimalDigits, magnitudeRef, priceScale, droppedByScale },
+    debug: { bandsFound: debugBands, decimalAnchor, decimalDigits, magnitudeRef, priceScale, droppedByScale, positionBox },
   };
 }
 
@@ -200,7 +305,16 @@ function capIfFormatUnsure(candidate, formatConfident) {
 
 function toField(c) {
   if (!c) return null;
-  return { value: c.value, raw: c.rawText, confidence: c.confidence, notes: c.notes, cropDataUrl: c.cropDataUrl };
+  return {
+    value: c.value,
+    // Готовая строка для показа: «27 395,00» вместо «27395». Число (value)
+    // остаётся числом и уходит в расчёты, display — только для глаз.
+    display: formatPrice(c.value, c.decimals, c.decimalChar),
+    raw: c.rawText,
+    confidence: c.confidence,
+    notes: c.notes,
+    cropDataUrl: c.cropDataUrl,
+  };
 }
 
 function headerField(match) {

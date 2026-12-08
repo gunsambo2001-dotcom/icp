@@ -14,7 +14,11 @@
 // продолжает работать как раньше.
 import { normalizePriceText } from './normalize.js';
 
-const SLICE_H = 64; // высота полоски оси, которую читаем за один раз
+// Высота полоски оси. Было 64 — в такой кусок попадали две соседние подписи
+// («62,000» и «61,497»), OCR склеивал их в одно число, и шкала не строилась
+// вообще (readPriceScale возвращал null на всех проверенных снапшотах).
+// 34 px — примерно высота одной подписи.
+const SLICE_H = 34;
 const MAX_RESIDUAL = 0.03; // 3% — выброс при подгонке прямой
 const MAX_DEVIATION = 0.05; // 5% — насколько цифра может расходиться с осью
 
@@ -26,7 +30,10 @@ const MAX_DEVIATION = 0.05; // 5% — насколько цифра может �
  */
 export async function readPriceScale(image, worker, bands) {
   const { width: w, height: h } = image;
-  const x0 = Math.max(0, Math.floor(w * 0.955));
+  // 93% — начало колонки цен: подписи оси на реальных снапшотах занимают
+  // примерно 93,5–100% ширины. При 95,5% первая цифра каждой подписи
+  // срезалась, шкала не строилась (null), и проверка по высоте не работала.
+  const x0 = Math.max(0, Math.floor(w * 0.93));
   const sliceW = w - x0;
   if (sliceW < 20) return null;
 
@@ -40,7 +47,14 @@ export async function readPriceScale(image, worker, bands) {
     const text = String(data.text || '').replace(/\s+/g, ' ').trim();
     if (!text) continue;
 
-    const { value } = normalizePriceText(text, null);
+    // В полоске может оказаться подпись текущей цены с таймером («61,497 02:45:47»).
+    // Берём первое похожее на цену число, а не весь текст целиком: склейка
+    // «62,000 61,497» давала шестизначное число и ломала подгонку прямой.
+    const token = text.split(' ')
+      .find((t) => /^\d[\d.,]*$/.test(t) && (t.match(/\d/g) || []).length >= 4);
+    if (!token) continue;
+
+    const { value } = normalizePriceText(token, null);
     if (value == null || !(value > 0)) continue;
     points.push({ y: y + SLICE_H / 2, price: value });
   }

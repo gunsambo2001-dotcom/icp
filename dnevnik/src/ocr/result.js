@@ -45,6 +45,11 @@ export function scoreField(signals, profile) {
 
   if (ambiguousCount > 1) { level = downgrade(level); notes.push(`найдено ${ambiguousCount} похожих плашек на это поле — выбрана наиболее типичная по размеру`); }
 
+  if (signals.scaleUncertain) {
+    level = downgrade(level);
+    notes.push('значение не совпало со шкалой цен — возможно, это не плашка сделки, проверьте вручную');
+  }
+
   return { level, notes };
 }
 

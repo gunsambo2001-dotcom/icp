@@ -5,7 +5,12 @@
 // (profiles/desktop.js, profiles/mobile.js) — сам алгоритм для всех один.
 import { classifyColor } from './classify-color.js';
 
-const MERGE_GAP = 6; // слить соседние полосы одного бакета с маленьким разрывом (антиалиасинг на стыке цветов)
+// Слить соседние полосы одного бакета с маленьким разрывом (антиалиасинг на
+// стыке цветов) ИЛИ половинки одной плашки, разрезанной строкой белых цифр:
+// у серой плашки входа цифры занимают всю среднюю строку, цветная полоса рвётся
+// на 8 и 9 px с зазором 7, и обе половины отсекались фильтром высоты — вход
+// пропадал целиком. 12 px заведомо меньше расстояния между разными плашками.
+const MERGE_GAP = 12;
 
 /**
  * @param {{width:number, height:number, getPixel:(x:number,y:number)=>[number,number,number]}} image
@@ -25,6 +30,12 @@ export function findColorBands(image, profile) {
       const [r, g, b] = getPixel(x, y);
       const max = Math.max(r, g, b), min = Math.min(r, g, b);
       const bright = (r + g + b) / 3;
+      // Только цветные плашки. Белую плашку с тёмным текстом (так нарисован
+      // вход в мобильном TradingView) так не поймать: у неё нет цветности.
+      // Попытка добавить «светлые» полосы портила десктоп — белый текст внутри
+      // серой плашки сдвигал границы вырезки и цифры читались неверно
+      // («43 9,0» вместо «43 509,0»). Мобильный формат требует отдельного
+      // детектора по форме блока, а не по цвету.
       const passes = (max - min) > chromaMin && bright > brightMin;
       if (passes) {
         if (curRun === 0) curStart = x;
@@ -68,14 +79,18 @@ export function findColorBands(image, profile) {
     } else merged.push({ ...b });
   }
 
-  const PAD = 4;
+  // Запас по горизонтали скромный: при searchFromPct = 92% плашка целиком
+  // попадает в поиск, и 6 px хватает, чтобы вырезка начиналась с фона, а не
+  // упиралась в первую цифру (иначе Tesseract дописывает лишний символ).
+  const PAD_X = 6;
+  const PAD_Y = 2;
   return merged
     .filter((b) => (b.y1 - b.y0) >= 4)
     .map((b) => ({
       bucket: b.bucket,
-      x0: Math.max(0, b.xMin - PAD), x1: Math.min(w, b.xMax + PAD),
-      y0: Math.max(0, b.y0 - 2), y1: Math.min(h, b.y1 + 2),
-      heightPx: (b.y1 - b.y0) + 4,
+      x0: Math.max(0, b.xMin - PAD_X), x1: Math.min(w, b.xMax + PAD_X),
+      y0: Math.max(0, b.y0 - PAD_Y), y1: Math.min(h, b.y1 + PAD_Y),
+      heightPx: (b.y1 - b.y0) + 2 * PAD_Y,
       color: [Math.round(b.rSum / b.n), Math.round(b.gSum / b.n), Math.round(b.bSum / b.n)],
     }));
 }

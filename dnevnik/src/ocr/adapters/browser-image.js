@@ -63,11 +63,20 @@ export function loadBrowserImage(imgEl) {
       return [pixels[idx], pixels[idx + 1], pixels[idx + 2]];
     },
     async cropDataUrl(x, y, w, h, scale = 5, opts = {}) {
+      // opts.pad — белое поле вокруг вырезки (в исходных пикселях). Tesseract
+      // на плашке, прижатой к краю картинки, склонен возвращать пустую строку:
+      // ему нужно «поле» вокруг текста, чтобы сегментировать строку.
+      const pad = Math.round((opts.pad || 0) * scale);
       const c = document.createElement('canvas');
-      c.width = w * scale; c.height = h * scale;
+      c.width = w * scale + pad * 2;
+      c.height = h * scale + pad * 2;
       const ctx = c.getContext('2d');
+      if (pad) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, c.width, c.height);
+      }
       ctx.imageSmoothingEnabled = true;
-      ctx.drawImage(imgEl, x, y, w, h, 0, 0, w * scale, h * scale);
+      ctx.drawImage(imgEl, x, y, w, h, pad, pad, w * scale, h * scale);
       if (opts.binarize) binarizeCanvas(ctx, c.width, c.height);
       return c.toDataURL('image/png');
     },
