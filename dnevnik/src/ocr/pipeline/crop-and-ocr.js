@@ -24,19 +24,33 @@ const UPSCALE = 7;
 // чтобы отделить строку от края.
 const FALLBACK_SCALES = [5, 9, 14];
 const EXTRA_ATTEMPTS = [
-  ...FALLBACK_SCALES.map((scale) => ({ scale })),
-  { scale: UPSCALE, binarize: true },
+  // Порядок важен: сначала намеренно разные способы чтения (масштаб, режим
+  // сегментации), чтобы голосование получило независимые мнения, а не шесть
+  // вариантов одного и того же чтения.
+  { scale: 3 },
+  { scale: 7, psm: 13 },
+  { scale: 9 },
+  { scale: 7, binarize: true },
+  { scale: 7, psm: 8 },
+  { scale: 5 },
+  { scale: 4 },
   { scale: UPSCALE, binarize: true, pad: 6 },
   { scale: 10, binarize: true, pad: 6 },
   { scale: UPSCALE, pad: 6 },
+  { scale: 3, pad: 6 },
+  { scale: 14 },
 ];
 const MIN_DIGITS = 3;
+const MAX_READS = 6;
 
 const digitCount = (s) => (String(s || '').match(/\d/g) || []).length;
 
 async function readAt(image, worker, band, scale, opts = {}) {
   const w = band.x1 - band.x0, h = band.y1 - band.y0;
   const cropDataUrl = await image.cropDataUrl(band.x0, band.y0, w, h, scale, opts);
+  // Разные режимы сегментации ошибаются по-разному — это и используем в
+  // голосовании. PSM задаём перед каждым чтением, чтобы не тянулся прошлый.
+  await worker.setParameters({ tessedit_pageseg_mode: String(opts.psm || 7) });
   const { data } = await worker.recognize(cropDataUrl);
   return { rawText: (data.text ?? '').trim(), ocrConfidence: data.confidence ?? 0, cropDataUrl, scale };
 }
@@ -58,7 +72,7 @@ export async function ocrBand(image, worker, band, opts = {}) {
   const first = await readAt(image, worker, band, UPSCALE);
   const reads = [first];
   for (const options of EXTRA_ATTEMPTS) {
-    if (reads.length >= 4) break;
+    if (reads.length >= MAX_READS) break;
     reads.push(await readAt(image, worker, band, options.scale, options));
   }
 
