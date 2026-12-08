@@ -9,7 +9,7 @@
 import { createWorker } from 'tesseract.js';
 import { detectFormat } from './detect-format.js';
 import { findColorBands } from './pipeline/color-bands.js';
-import { ocrBand } from './pipeline/crop-and-ocr.js';
+import { ocrBand, intDigitsOf } from './pipeline/crop-and-ocr.js';
 import { normalizePriceText, formatPrice } from './pipeline/normalize.js';
 import { parseHeader } from './pipeline/parse-header.js';
 import { detectDecimalAnchor } from './pipeline/decimal-anchor.js';
@@ -93,8 +93,8 @@ export async function recognizeScreenshot(image) {
     const inRange = band.heightPx >= profile.normalHeightMin && band.heightPx <= profile.normalHeightMax;
     if (!field || !inRange) continue; // не наш бакет, шум или многострочный «текущая цена»
 
-    const { rawText, ocrConfidence, cropDataUrl } = await ocrBand(image, digitWorker, band);
-    reads.push({ band, field, rawText, ocrConfidence, cropDataUrl });
+    const read = await ocrBand(image, digitWorker, band);
+    reads.push({ band, field, rawText: read.rawText, ocrConfidence: read.ocrConfidence, cropDataUrl: read.cropDataUrl, alternatives: read.alternatives });
   }
 
   // 1b) Повтор для плашек, которые не прочитались с первого раза. Пустая строка
@@ -111,6 +111,44 @@ export async function recognizeScreenshot(image) {
       r.cropDataUrl = retry.cropDataUrl;
     }
   }
+  // 1c) Сверка числа разрядов до запятой. У всех цен одного графика оно
+  // одинаковое, а OCR иногда вставляет лишнюю цифру: на BTC-мобильном вход
+  // читался «471350,7» вместо «47150,7» (6 разрядов вместо 5), и в форму
+  // уходила цена в 10 раз больше. Если чтение выбивается из общего числа,
+  // берём подходящее из того же прогона этой плашки.
+  const freq = new Map();
+  for (const r of reads) {
+    const n = intDigitsOf(r.rawText);
+    if (n != null) freq.set(n, (freq.get(n) || 0) + 1);
+  }
+  let modalDigits = null;
+  let modalCount = 0;
+  for (const [n, c] of freq) if (c > modalCount) { modalDigits = n; modalCount = c; }
+
+  if (modalDigits != null && modalCount >= 2) {
+    for (const r of reads) {
+      if (!r.rawText) continue;
+      const n = intDigitsOf(r.rawText);
+      if (n == null || n === modalDigits) continue;
+      const alt = (r.alternatives || []).find((a) => intDigitsOf(a.rawText) === modalDigits);
+      if (alt) {
+        r.rawText = alt.rawText;
+        r.ocrConfidence = alt.ocrConfidence;
+        r.cropDataUrl = alt.cropDataUrl;
+        continue;
+      }
+      // Среди уже сделанных чтений подходящего нет — перечитываем плашку с
+      // подсказкой «до запятой должно быть столько-то разрядов»: список
+      // попыток станет полным и, если есть верное чтение, оно выберется.
+      const retry = await ocrBand(image, digitWorker, r.band, { expectIntDigits: modalDigits });
+      if (intDigitsOf(retry.rawText) === modalDigits) {
+        r.rawText = retry.rawText;
+        r.ocrConfidence = retry.ocrConfidence;
+        r.cropDataUrl = retry.cropDataUrl;
+      }
+    }
+  }
+
   // Если на всём скриншоте не нашлось ни одного числа с разделителем (якорь
   // не определился), берём количество знаков после запятой из самих плашек:
   // на одном графике у всех цен оно одинаковое. Без этого «465505» оставалось

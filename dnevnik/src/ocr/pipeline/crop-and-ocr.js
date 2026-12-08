@@ -48,25 +48,45 @@ const hasSeparator = (t) => /[.,]/.test(String(t || ''));
  * @param {import('tesseract.js').Worker} worker — уже с setParameters под цифры
  * @param {{x0:number,x1:number,y0:number,y1:number}} band
  */
-export async function ocrBand(image, worker, band) {
+export async function ocrBand(image, worker, band, opts = {}) {
+  const matchesExpected = (t) => !opts.expectIntDigits || intDigitsOf(t) === opts.expectIntDigits;
+  const good = (r) => digitCount(r.rawText) >= MIN_DIGITS && hasSeparator(r.rawText) && matchesExpected(r.rawText);
+
   const first = await readAt(image, worker, band, UPSCALE);
-  // Хорошее чтение: цифры есть И разделитель на месте.
-  if (digitCount(first.rawText) >= MIN_DIGITS && hasSeparator(first.rawText)) return first;
+  // Хорошее чтение: цифры есть, разделитель на месте и (если знаем) столько же
+  // разрядов до запятой, сколько у соседних плашек.
+  if (good(first)) return { ...first, alternatives: [first] };
 
   // Либо цифр почти нет, либо потерялась запятая («465505» вместо «46550,5»).
   // Запятую додумывать нельзя — на мелких монетах от неё зависит порядок цены,
   // поэтому перечитываем плашку другими способами и предпочитаем чтение,
   // где разделитель сохранился.
   const reads = [first];
-  for (const opts of EXTRA_ATTEMPTS) {
-    reads.push(await readAt(image, worker, band, opts.scale, opts));
-    // Как только появилось полноценное чтение — дальше не тратим время.
-    const last = reads[reads.length - 1];
-    if (digitCount(last.rawText) >= MIN_DIGITS && hasSeparator(last.rawText)) break;
+  for (const options of EXTRA_ATTEMPTS) {
+    reads.push(await readAt(image, worker, band, options.scale, options));
+    if (good(reads[reads.length - 1])) break;
   }
 
-  const withSep = reads.filter((r) => hasSeparator(r.rawText) && digitCount(r.rawText) >= MIN_DIGITS);
+  // Если известно, сколько разрядов должно быть до запятой (по соседним
+  // плашкам), сначала ищем чтение с этим числом: OCR иногда вставляет лишнюю
+  // цифру («471350,7» вместо «47150,7»), и такое чтение нельзя оставлять.
+  const expected = opts.expectIntDigits
+    ? reads.filter((r) => hasSeparator(r.rawText) && intDigitsOf(r.rawText) === opts.expectIntDigits && digitCount(r.rawText) >= MIN_DIGITS)
+    : [];
+
+  const withSep = expected.length
+    ? expected
+    : reads.filter((r) => hasSeparator(r.rawText) && digitCount(r.rawText) >= MIN_DIGITS);
   const nonEmpty = reads.filter((r) => digitCount(r.rawText) > 0);
   const pool = withSep.length ? withSep : (nonEmpty.length ? nonEmpty : reads);
-  return pool.reduce((best, r) => (digitCount(r.rawText) > digitCount(best.rawText) ? r : best), pool[0]);
+  const best = pool.reduce((b, r) => (digitCount(r.rawText) > digitCount(b.rawText) ? r : b), pool[0]);
+  // alternatives нужны вызывающему коду: если выбранное чтение всё-таки не
+  // сходится по числу разрядов, он возьмёт подходящее из этого же списка.
+  return { ...best, alternatives: reads };
+}
+
+/** Сколько цифр стоит до десятичного разделителя («47150,7» → 5). */
+export function intDigitsOf(text) {
+  const m = String(text || '').trim().match(/^(\d+)[.,]\d+$/);
+  return m ? m[1].length : null;
 }
