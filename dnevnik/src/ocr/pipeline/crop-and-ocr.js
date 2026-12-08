@@ -50,26 +50,28 @@ const hasSeparator = (t) => /[.,]/.test(String(t || ''));
  */
 export async function ocrBand(image, worker, band, opts = {}) {
   const matchesExpected = (t) => !opts.expectIntDigits || intDigitsOf(t) === opts.expectIntDigits;
-  const good = (r) => digitCount(r.rawText) >= MIN_DIGITS && hasSeparator(r.rawText) && matchesExpected(r.rawText);
 
+  // Читаем плашку НЕСКОЛЬКО раз разными способами и совмещаем чтения по
+  // большинству. Единичное чтение нестабильно: на разных машинах одна и та же
+  // вырезка читается то «47150,7», то «47130,7», то «471350,7» — при этом
+  // остальные чтения обычно верные, и большинство их перевешивает.
   const first = await readAt(image, worker, band, UPSCALE);
-  // Хорошее чтение: цифры есть, разделитель на месте и (если знаем) столько же
-  // разрядов до запятой, сколько у соседних плашек.
-  if (good(first)) return { ...first, alternatives: [first] };
-
-  // Либо цифр почти нет, либо потерялась запятая («465505» вместо «46550,5»).
-  // Запятую додумывать нельзя — на мелких монетах от неё зависит порядок цены,
-  // поэтому перечитываем плашку другими способами и предпочитаем чтение,
-  // где разделитель сохранился.
   const reads = [first];
   for (const options of EXTRA_ATTEMPTS) {
+    if (reads.length >= 4) break;
     reads.push(await readAt(image, worker, band, options.scale, options));
-    if (good(reads[reads.length - 1])) break;
   }
 
-  // Если известно, сколько разрядов должно быть до запятой (по соседним
-  // плашкам), сначала ищем чтение с этим числом: OCR иногда вставляет лишнюю
-  // цифру («471350,7» вместо «47150,7»), и такое чтение нельзя оставлять.
+  const voted = voteReads(reads);
+  // Если подсказано ожидаемое число разрядов, а согласованное чтение ему не
+  // отвечает — дочитываем оставшиеся варианты и голосуем по ним.
+  if (voted && opts.expectIntDigits && intDigitsOf(voted.text) !== opts.expectIntDigits) {
+    for (const options of EXTRA_ATTEMPTS) {
+      reads.push(await readAt(image, worker, band, options.scale, options));
+    }
+  }
+
+  const consensus = voteReads(reads);
   const expected = opts.expectIntDigits
     ? reads.filter((r) => hasSeparator(r.rawText) && intDigitsOf(r.rawText) === opts.expectIntDigits && digitCount(r.rawText) >= MIN_DIGITS)
     : [];
@@ -80,9 +82,52 @@ export async function ocrBand(image, worker, band, opts = {}) {
   const nonEmpty = reads.filter((r) => digitCount(r.rawText) > 0);
   const pool = withSep.length ? withSep : (nonEmpty.length ? nonEmpty : reads);
   const best = pool.reduce((b, r) => (digitCount(r.rawText) > digitCount(b.rawText) ? r : b), pool[0]);
-  // alternatives нужны вызывающему коду: если выбранное чтение всё-таки не
-  // сходится по числу разрядов, он возьмёт подходящее из этого же списка.
+
+  // Голосование важнее одиночного чтения, но только если за него есть минимум
+  // три чтения и он не противоречит известному числу разрядов.
+  if (consensus && consensus.support >= 2 && consensus.total >= 3
+      && hasSeparator(consensus.text) && digitCount(consensus.text) >= MIN_DIGITS
+      && matchesExpected(consensus.text)) {
+    const rep = reads.find((r) => r.rawText.replace(/\s+/g, '') === consensus.text) || best;
+    return { ...rep, rawText: consensus.text, ocrConfidence: rep.ocrConfidence, alternatives: reads, voted: consensus.total };
+  }
+
   return { ...best, alternatives: reads };
+}
+
+/**
+ * Посимвольное голосование по чтениям одной плашки.
+ * Берём самую многочисленную группу чтений одинаковой длины и в каждой позиции
+ * выбираем самый частый символ. Для «47150,7» против «47130,7» это даёт
+ * верную цифру, если верных чтений больше.
+ */
+export function voteReads(reads) {
+  const groups = new Map();
+  for (const r of reads) {
+    const t = String(r.rawText || '').replace(/\s+/g, '');
+    if (!t) continue;
+    if (!groups.has(t.length)) groups.set(t.length, []);
+    groups.get(t.length).push(t);
+  }
+
+  let chosen = null;
+  for (const [len, list] of groups) {
+    if (!chosen || list.length > chosen.list.length) chosen = { len, list };
+  }
+  if (!chosen || chosen.list.length < 2) return null;
+
+  const chars = [];
+  for (let i = 0; i < chosen.len; i++) {
+    const counts = new Map();
+    for (const t of chosen.list) counts.set(t[i], (counts.get(t[i]) || 0) + 1);
+    const [ch, n] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    chars.push({ ch, n });
+  }
+  return {
+    text: chars.map((c) => c.ch).join(''),
+    support: Math.min(...chars.map((c) => c.n)),
+    total: chosen.list.length,
+  };
 }
 
 /** Сколько цифр стоит до десятичного разделителя («47150,7» → 5). */
