@@ -255,84 +255,41 @@ export async function recognizeScreenshot(image) {
     let cStop = nearestIn(candidatesByField.stop, positionBox.lossEdgeY);
     let cTarget = nearestIn(candidatesByField.target, positionBox.profitEdgeY, [cEntry, cStop]);
     if (cEntry && cStop && cTarget) {
-      // Сверка с геометрией: цена на графике линейна по высоте, поэтому каждый
-      // уровень предсказывается по двум другим и краям зон. Ошибку распознавания
-      // не видно по структуре числа: на SOL-мобильном стоп «58,327» прочитался
-      // как «08,327», а на другом графике — как «98,327».
-      //
-      // ВАЖНО: исправлять можно только так, чтобы набор остался согласованным.
-      // Наивная правка каждого уровня по двум другим ломала вход, подтягивая его
-      // под ошибочный стоп (25,163 вместо 59,187). Поэтому пробуем исправить
-      // ровно один уровень и принимаем правку только если после неё все три
-      // уровня предсказывают друг друга в пределах 8%.
-      const keys = ['entry', 'stop', 'target'];
-      const edgeY = {
-        entry: positionBox.boundaryY,
-        stop: positionBox.lossEdgeY,
-        target: positionBox.profitEdgeY,
+      // Проверка правдоподобия БЕЗ подгонки значений. Попытка «вычислить»
+      // ошибочно прочитанный уровень по геометрии оказалась хуже исходной
+      // ошибки: на SOL она подтягивала вход под ошибочный стоп (86,409 вместо
+      // 59,187). Поэтому неверное значение просто не подставляем — пусть
+      // ученик введёт его руками, это безопаснее кривой цены в дневнике.
+      const checkAgainstEntry = (c, limit) => {
+        if (!c || c.value == null) return c;
+        const dev = Math.abs(c.value - cEntry.value) / cEntry.value;
+        if (!(dev > 0) || dev <= limit) return c;
+        return {
+          ...c,
+          value: null,
+          notes: [
+            ...(c.notes || []),
+            `прочитано «${String(c.value)}», но это ${Math.round(dev * 100)}% от входа — похоже на ошибку чтения, введите вручную`,
+          ],
+        };
       };
 
-      const implied = (key, v) => {
-        const [aKey, bKey] = keys.filter((k) => k !== key);
-        const a = { y: edgeY[aKey], v: v[aKey] };
-        const b = { y: edgeY[bKey], v: v[bKey] };
-        if (a.y === b.y || !(a.v > 0) || !(b.v > 0)) return null;
-        const value = a.v + ((b.v - a.v) / (b.y - a.y)) * (edgeY[key] - a.y);
-        return value > 0 ? value : null;
-      };
-
-      const consistent = (v) => keys.every((k) => {
-        const p = implied(k, v);
-        return p != null && Math.abs(v[k] - p) / p <= 0.08;
-      });
-
-      // Правдоподобие: у настоящей сделки стоп не в разы от входа. Без этой
-      // проверки «исправление» одного уровня по двум другим всегда выглядит
-      // согласованным (тавтология), и на SOL вход подтягивался под ошибочный
-      // стоп 8,327 → 25,163 при цели 61,024.
-      const plausible = (v) => {
-        const dStop = Math.abs(v.stop - v.entry) / v.entry;
-        const dTarget = Math.abs(v.target - v.entry) / v.entry;
-        return v.entry > 0 && dStop > 0 && dStop < 0.5 && dTarget > 0 && dTarget < 2;
-      };
-
-      let values = {
-        entry: cEntry.value,
-        stop: cStop.value,
-        target: cTarget.value,
-      };
-
-      if (!consistent(values) || !plausible(values)) {
-        for (const key of keys) {
-          const p = implied(key, values);
-          if (p == null) continue;
-          const attempt = { ...values, [key]: p };
-          if (consistent(attempt) && plausible(attempt)) { values = attempt; break; }
-        }
-      }
-
-      for (const key of keys) {
-        const c = { entry: cEntry, stop: cStop, target: cTarget }[key];
-        const decimals = c.decimals;
-        const fixedValue = Number(values[key].toFixed(decimals ?? 2));
-        if (Math.abs(fixedValue - c.value) > Math.max(Math.abs(c.value) * 1e-6, 10 ** -(decimals ?? 2) / 2)) {
-          if (key === 'entry') cEntry = { ...c, value: fixedValue, geoFixed: true };
-          else if (key === 'stop') cStop = { ...c, value: fixedValue, geoFixed: true };
-          else cTarget = { ...c, value: fixedValue, geoFixed: true };
-        }
-      }
+      cStop = checkAgainstEntry(cStop, 0.5);
+      cTarget = checkAgainstEntry(cTarget, 2);
 
       candidatesByField.entry = [cEntry];
       candidatesByField.stop = [cStop];
       candidatesByField.target = [cTarget];
       // Ищем первую цель среди плашек-целей, лежащих между входом и финальным
-      // тейком (сторона зависит от направления).
+      // тейком (сторона зависит от направления). Если тейк отброшен — только
+      // первая цель, она по-прежнему нужна.
       const between = allCandidates.filter((c) => {
         if (c.field !== 'target') return false;
-        if ([cEntry, cStop, cTarget].some((l) => Math.abs(l.yCenter - c.yCenter) < 1)) return false;
-        return positionBox.direction === 'long'
-          ? c.yCenter < cEntry.yCenter && c.yCenter > cTarget.yCenter
-          : c.yCenter > cEntry.yCenter && c.yCenter < cTarget.yCenter;
+        if (cTarget && cTarget.value != null && Math.abs(cTarget.yCenter - c.yCenter) < 1) return false;
+        if (positionBox.direction === 'long') {
+          return c.yCenter < cEntry.yCenter && (!cTarget || cTarget.value == null || c.yCenter > cTarget.yCenter);
+        }
+        return c.yCenter > cEntry.yCenter && (!cTarget || cTarget.value == null || c.yCenter < cTarget.yCenter);
       });
       firstTargetC = between.sort(
         (a, b) => Math.abs(a.yCenter - cEntry.yCenter) - Math.abs(b.yCenter - cEntry.yCenter),
