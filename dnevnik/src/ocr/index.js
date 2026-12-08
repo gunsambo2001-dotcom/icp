@@ -175,6 +175,27 @@ export async function recognizeScreenshot(image) {
   // случилось на DOGE (0,04666 вместо 0,04210) и Pumpfun (0,002531 вместо
   // 0,002943).
   const positionBox = findPositionBox(image);
+
+  // Если инструмент найден — плашки вне его вертикальных границ к сделке не
+  // относятся: подписи оси, текущая цена, объёмы/RSI в нижней панели. Держим
+  // только то, что стоит рядом с зонами инструмента, иначе в таблице и в
+  // выборе уровней появляется мусор (на мобильном DOGE за цель принималось
+  // «2969» из панели объёма).
+  if (positionBox) {
+    const lo = positionBox.topY - 24;
+    const hi = positionBox.bottomY + 24;
+    const inside = (y) => y >= lo && y <= hi;
+    for (let i = debugBands.length - 1; i >= 0; i--) {
+      const mid = (debugBands[i].y0 + debugBands[i].y1) / 2;
+      if (!inside(mid)) debugBands.splice(i, 1);
+    }
+    for (const key of Object.keys(candidatesByField)) {
+      candidatesByField[key] = candidatesByField[key].filter((c) => inside(c.yCenter));
+    }
+    const kept = allCandidates.filter((c) => inside(c.yCenter));
+    allCandidates.splice(0, allCandidates.length, ...kept);
+  }
+
   // Первая цель: ближайшая к входу ПРИБЫЛЬНАЯ плашка, не совпадающая с краем
   // бокса. На реальных графиках внутри прибыльной зоны часто нарисована линия
   // (0,002531 на Pumpfun, 0,04666 на DOGE, 45 418,7 на BTC) — это первая цель,
