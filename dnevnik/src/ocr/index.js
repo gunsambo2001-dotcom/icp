@@ -20,6 +20,7 @@ import { detectDirection } from './pipeline/direction.js';
 import { FIELD_BY_BUCKET } from './pipeline/classify-color.js';
 import { readPriceScale, filterByScale } from './pipeline/price-scale.js';
 import { findPositionBox } from './pipeline/position-box.js';
+import { repairOneDigit } from './pipeline/geo-repair.js';
 import { pickBestCandidate, crossFieldSanity, checkDirectionLevels, downgrade } from './result.js';
 
 const DIGIT_WHITELIST = '0123456789.,-+%()';
@@ -260,6 +261,60 @@ export async function recognizeScreenshot(image) {
       // ошибки: на SOL она подтягивала вход под ошибочный стоп (86,409 вместо
       // 59,187). Поэтому неверное значение просто не подставляем — пусть
       // ученик введёт его руками, это безопаснее кривой цены в дневнике.
+      // Точечная починка ошибочного знака по геометрии. Цена линейна по высоте,
+      // поэтому каждый уровень предсказывается по двум другим и краям зон.
+      // Если замена или вставка ОДНОЙ цифры делает чтение в разы точнее —
+      // принимаем именно её: на SOL «98,212» при предсказании 58 086 даёт
+      // «58,212», «08,327» при 58 324 — «58,327». Это не подгонка всего
+      // уровня (она ошибалась), а исправление одного знака.
+      const edgeY = {
+        entry: positionBox.boundaryY,
+        stop: positionBox.lossEdgeY,
+        target: positionBox.profitEdgeY,
+      };
+      const byKey = { entry: cEntry, stop: cStop, target: cTarget };
+      const predict = (key) => {
+        const [aKey, bKey] = ['entry', 'stop', 'target'].filter((k) => k !== key);
+        const a = { y: edgeY[aKey], v: byKey[aKey].value };
+        const b = { y: edgeY[bKey], v: byKey[bKey].value };
+        if (!(a.v > 0) || !(b.v > 0) || a.y === b.y) return null;
+        const v = a.v + ((b.v - a.v) / (b.y - a.y)) * (edgeY[key] - a.y);
+        return v > 0 ? v : null;
+      };
+
+      const predictions = {};
+      for (const key of ['entry', 'stop', 'target']) predictions[key] = predict(key);
+
+      // Порядок уровней по направлению инструмента: у шорта стоп выше входа,
+      // вход выше цели (у лонга наоборот). Без этой проверки ошибочный тейк
+      // 98,212 «тянул» за собой вход: предсказание для него считалось по паре
+      // (стоп, битый тейк) и давало 69,321 вместо 60,321.
+      const ordered = (v) => (positionBox.direction === 'long'
+        ? v.stop < v.entry && v.entry < v.target
+        : v.stop > v.entry && v.entry > v.target);
+
+      const baseValues = { entry: cEntry.value, stop: cStop.value, target: cTarget.value };
+      const options = [];
+      for (const key of ['entry', 'stop', 'target']) {
+        const c = byKey[key];
+        if (!c || c.value == null || predictions[key] == null) continue;
+        const fixed = repairOneDigit(c, predictions[key]);
+        if (!fixed) continue;
+        const attempt = { ...baseValues, [key]: fixed.value };
+        if (!ordered(attempt)) continue;
+        options.push({ key, fixed, attempt });
+      }
+
+      // Применяем только если правка ровно одна — иначе не знаем, кто виноват.
+      if (options.length === 1) {
+        const { key, fixed } = options[0];
+        byKey[key] = { ...byKey[key], value: fixed.value, rawText: fixed.text, geoFixed: true };
+      }
+
+      cEntry = byKey.entry;
+      cStop = byKey.stop;
+      cTarget = byKey.target;
+
       const checkAgainstEntry = (c, limit) => {
         if (!c || c.value == null) return c;
         const dev = Math.abs(c.value - cEntry.value) / cEntry.value;
