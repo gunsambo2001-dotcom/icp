@@ -18,6 +18,37 @@ import { loadBrowserImage } from '../ocr/adapters/browser-image.js';
 import { createMentorCabinet } from './mentor.js';
 import { studentCommentsBlock } from './student-comments.js';
 
+// ── Ссылка TradingView → снапшот ─────────────────────────────────────────────
+// Ссылка tradingview.com/x/<ID> не содержит данных, это просто ID картинки.
+// Сам PNG лежит на S3 и отдаётся с Access-Control-Allow-Origin: *, поэтому
+// браузер скачивает его напрямую — сервер-посредник не нужен.
+function extractSnapshotId(raw) {
+  const text = String(raw || '').trim();
+  const fromUrl = text.match(/tradingview\.com\/x\/([A-Za-z0-9]+)/i);
+  if (fromUrl) return fromUrl[1];
+  const bare = text.match(/^(?:https?:\/\/\S+\/)?([A-Za-z0-9]{8,14})\/?$/);
+  return bare ? bare[1] : null;
+}
+
+async function fetchSnapshotBlob(id) {
+  const head = id[0];
+  const urls = [
+    `https://s3.tradingview.com/snapshots/${head.toLowerCase()}/${id}.png`,
+    `https://s3.tradingview.com/snapshots/${head.toUpperCase()}/${id}.png`,
+  ];
+  const errors = [];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { mode: 'cors' });
+      if (!res.ok) { errors.push(`${url} → ${res.status}`); continue; }
+      return await res.blob();
+    } catch (err) {
+      errors.push(`${url} → ${err.message}`);
+    }
+  }
+  throw new Error('Снапшот не скачался. Проверьте ссылку: ' + errors.join('; '));
+}
+
 let store = null;
 let onLogout = null;
 // Кабинет наставника — только если main.js передал mentorStore (роль mentor/admin). См. ui/mentor.js.
@@ -1361,6 +1392,8 @@ function openTradeForm(id) {
     setField('direction', result.direction);
     setField('entry', result.entry);
     setField('initialStop', result.stop);
+    // Первая цель — ближняя линия внутри прибыльной зоны, тейк — её край.
+    setField('tp1', result.target1);
     setField('tp3', result.target);
     // Таймфрейм из скриншота не подставляем: в заголовке графика он угадывается
     // ненадёжно (принимал «365 H» из Renko за таймфрейм), а поле в форме
@@ -1373,7 +1406,7 @@ function openTradeForm(id) {
     const badge = { high: '🟢', medium: '🟡', low: '🔴' };
     const rows = [
       ['Пара', result.pair], ['Направление', result.direction], ['Вход', result.entry],
-      ['Стоп', result.stop], ['Тейк (TP3)', result.target],
+      ['Стоп', result.stop], ['1 цель', result.target1], ['Тейк (TP3)', result.target],
     ];
     mount(
       ocrSummary,
@@ -1413,6 +1446,45 @@ function openTradeForm(id) {
       ocrStatus.textContent = 'Не удалось распознать скриншот — заполните поля вручную.';
     }
   });
+
+  // ── Заполнение по ссылке на снапшот TradingView ──
+  // Скачиваем PNG с S3 напрямую (CORS открыт) и прогоняем через тот же OCR, что
+  // и выбранный файл: распознавание живёт в памяти вкладки, никуда не уходит.
+  const linkStatus = h('div.hint');
+  async function fillFromLink() {
+    const link = String(($.screenshot?.value ?? draft.screenshot) || '').trim();
+    const id = extractSnapshotId(link);
+    if (!id) {
+      linkStatus.className = 'hint';
+      linkStatus.textContent = 'Не вижу ссылку вида tradingview.com/x/… — вставьте её в поле выше.';
+      return;
+    }
+
+    linkStatus.className = 'hint';
+    linkStatus.textContent = 'Скачиваю снапшот…';
+    try {
+      const blob = await fetchSnapshotBlob(id);
+      cleanupScreenshot();
+      const objectUrl = URL.createObjectURL(blob);
+      const imgEl = h('img', { src: objectUrl, style: 'max-width:200px;max-height:200px;border-radius:8px;border:1px solid var(--border);display:block;' });
+      screenshotSession = { objectUrl };
+      activeScreenshotCleanup = cleanupScreenshot;
+      mount(ocrPreview, imgEl);
+      mount(ocrSummary);
+      await imgEl.decode();
+
+      linkStatus.textContent = 'Распознаю… первый раз это 10–15 секунд.';
+      const result = await recognizeScreenshot(loadBrowserImage(imgEl));
+      applyOcrResult(result);
+      // Ссылка остаётся в поле и сохранится со сделкой — наставнику будет что смотреть.
+      linkStatus.className = 'hint';
+      linkStatus.textContent = 'Готово — проверьте поля ниже и поправьте, если что-то не сошлось.';
+      revealParams();
+    } catch (err) {
+      linkStatus.className = 'hint';
+      linkStatus.textContent = err.message || 'Не удалось разобрать ссылку.';
+    }
+  }
 
   const ocrBlock = editing ? null : h('div', {}, [
     h('div.section-label', { style: 'margin-bottom:6px;', text: 'Распознать скриншот TradingView (необязательно)' }),
@@ -1531,6 +1603,11 @@ function openTradeForm(id) {
         ph: 'https://www.tradingview.com/x/...',
         hint: 'в TradingView нажми Alt+S → «Скопировать ссылку» и вставь сюда',
       }),
+      // Кнопка рядом с полем: ученик уже вставил ссылку, отдельный шаг не нужен.
+      editing ? null : h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px;' }, [
+        h('button.btn', { type: 'button', onclick: () => fillFromLink() }, ['Заполнить по ссылке']),
+        linkStatus,
+      ]),
     ]),
     h('div.hint', { text: '* — обязательные поля. Остальное заполнять не нужно: оно только уточняет статистику.' }),
     // Свёрнутые блоки: цели и частичные закрытия по умолчанию закрыты, чтобы форма
