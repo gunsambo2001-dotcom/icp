@@ -362,6 +362,23 @@ export async function recognizeScreenshot(image) {
   let stopC = pickBestCandidate(candidatesByField.stop, profile, { nearY: entryC?.yCenter });
   let targetC = pickBestCandidate(candidatesByField.target, profile, { nearY: entryC?.yCenter });
 
+  // Если инструмент не распознан (бокса нет), финальный тейк — САМАЯ ДАЛЬНЯЯ
+  // прибыльная плашка, а ближняя — первая цель. Иначе за тейк принималась
+  // ближайшая к входу, а это часто текущая цена: на WZXfj3f0 плашка 0,002340
+  // (текущая цена, причём НИЖЕ входа) выигрывала у настоящего тейка 0,002498.
+  if (!positionBox && entryC && candidatesByField.target.length > 1) {
+    const dir = stopC && stopC.value != null
+      ? (stopC.value < entryC.value ? 'long' : 'short')
+      : (stopC && stopC.yCenter > entryC.yCenter ? 'long' : 'short');
+    const profitSide = candidatesByField.target
+      .filter((c) => (dir === 'long' ? c.yCenter < entryC.yCenter : c.yCenter > entryC.yCenter))
+      .sort((a, b) => Math.abs(b.yCenter - entryC.yCenter) - Math.abs(a.yCenter - entryC.yCenter));
+    if (profitSide.length) {
+      targetC = pickBestCandidate([profitSide[0]], profile);
+      firstTargetC = profitSide[1] ? pickBestCandidate([profitSide[1]], profile) : null;
+    }
+  }
+
   const sanity = crossFieldSanity(entryC?.value ?? null, stopC?.value ?? null, targetC?.value ?? null);
   [entryC, stopC, targetC] = [entryC, stopC, targetC].map((c) => applySanity(c, sanity));
 
