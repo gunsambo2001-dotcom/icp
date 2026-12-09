@@ -1802,6 +1802,21 @@ function openCloseForm(t) {
     await load();
     render();
     toast('Закрытие записано — статистика пересчитана');
+  }, (inputs) => {
+    // Цена подставляется по выбранному типу: тейк / безубыток / стоп. Поле при
+    // этом остаётся редактируемым — фактическая цена закрытия может отличаться
+    // от плановой. «Ручное» ничего не подставляет: цену вводит ученик.
+    const levelFor = (kind) => ({
+      tp3: t.tp3 ?? t.plannedTarget ?? t.target,
+      be: t.entry,
+      stop: t.initialStop ?? t.plannedStop ?? t.stop,
+    }[kind]);
+    const apply = (kind) => {
+      const level = levelFor(kind);
+      if (kind !== 'manual' && level != null && level !== '') inputs['c-exit'].value = level;
+    };
+    inputs['c-kind'].addEventListener('change', (ev) => apply(ev.target.value));
+    apply(inputs['c-kind'].value);
   });
 }
 
@@ -1842,7 +1857,7 @@ function confirmModal(message, onConfirm, { danger = true, confirmLabel = 'Уд�
   );
 }
 
-function formModal(title, fields, onSubmit) {
+function formModal(title, fields, onSubmit, wire) {
   const inputs = {};
   const body = h('div.modal-body', {}, [
     h('div.form-grid', {}, fields.map((f) => {
@@ -1853,6 +1868,8 @@ function formModal(title, fields, onSubmit) {
       return h('div.field', { class: fields.length % 2 && fields.indexOf(f) === fields.length - 1 ? 'span2' : '' }, [h('label', { text: f.label }), inp]);
     })),
   ]);
+  // wire — необязательная связка между полями (например, тип закрытия → цена).
+  if (typeof wire === 'function') wire(inputs);
   openModal(
     h('div', {}, [
       h('div.modal-head', {}, [h('h2', { style: 'font-size:17px;', text: title }), h('button.modal-close', { onclick: closeModal, text: '✕' })]),
