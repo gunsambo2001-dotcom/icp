@@ -1783,8 +1783,14 @@ function openCloseForm(t) {
   const rem = r.openSize;
   closeModal();
   formModal(`Закрыть остаток ${t.symbol} (${F.num(rem)})`, [
-    { id: 'c-kind', label: 'Тип', type: 'select', options: [['tp3', 'Тейк / финальная цель'], ['be', 'Безубыток'], ['stop', 'Стоп'], ['manual', 'Ручное']] },
-    { id: 'c-exit', label: 'Цена', type: 'number', step: 'any', value: t.tp3 ?? '' },
+    { id: 'c-kind', label: 'Тип', type: 'select', options: [
+      ['tp3', 'Тейк / финальная цель'],
+      ['tp1_tp3', 'Тейк с фиксацией 1 цели'],
+      ['be', 'Безубыток (после 1 цели)'],
+      ['stop', 'Стоп'],
+      ['manual', 'Ручное'],
+    ] },
+    { id: 'c-exit', label: 'Цена остатка', type: 'number', step: 'any', value: t.tp3 ?? '' },
     { id: 'c-date', label: 'Время', type: 'datetime-local', value: F.toDatetimeLocal() },
     { id: 'c-fees', label: 'Комиссии за всю сделку, $ (с биржи — вместе с фандингом)', type: 'number', step: '0.01', value: t.feesPaid ?? '' },
   ], async (v) => {
@@ -1793,7 +1799,33 @@ function openCloseForm(t) {
     // редактор сделки, там выходы правятся поштучно.
     const size = rem;
     if (!(price > 0)) return toast('Укажите цену');
-    const exits = [...(t.exits || []), { kind: v['c-kind'], price, size, at: F.fromDatetimeLocal(v['c-date']) || new Date().toISOString() }];
+    const at = F.fromDatetimeLocal(v['c-date']) || new Date().toISOString();
+    const kind = v['c-kind'];
+
+    // Частичные фиксации. Если ученик не вносил 1 цель отдельным закрытием, а
+    // закрывает сделку «в безубыток» или тейком, прибыль с 1 цели терялась:
+    // сделка считалась в ноль по остатку. Поэтому для этих типов сами
+    // добавляем фиксацию части позиции по цене 1 цели.
+    const tp1 = Number(t.tp1);
+    const tp1Pct = Number(t.tp1Pct) || 0;
+    const tp1AlreadyClosed = (t.exits || []).some((e) => e.kind === 'tp1');
+    const splitKinds = { be: 'be', tp1_tp3: 'tp3' };
+    const wantSplit = Object.prototype.hasOwnProperty.call(splitKinds, kind) && !tp1AlreadyClosed && tp1 > 0 && tp1Pct > 0;
+
+    const exits = [...(t.exits || [])];
+    let rest = size;
+    if (wantSplit) {
+      const totalSize = Number(t.size) || 0;
+      const tp1Size = Math.min(rest, (totalSize * tp1Pct) / 100);
+      if (tp1Size > 0) {
+        exits.push({ kind: 'tp1', price: tp1, size: tp1Size, at });
+        rest = rest - tp1Size;
+      }
+    }
+    if (rest > 1e-9) {
+      exits.push({ kind: splitKinds[kind] || kind, price, size: rest, at });
+    }
+
     await store.updateTrade(t.id, {
       exits,
       feesPaid: parseFloat(v['c-fees']) || t.feesPaid || 0,
@@ -1801,13 +1833,16 @@ function openCloseForm(t) {
     });
     await load();
     render();
-    toast('Закрытие записано — статистика пересчитана');
+    toast(wantSplit
+      ? `Закрыто: ${tp1Pct}% по 1 цели (${F.num(tp1)}), остаток по ${kind === 'be' ? 'безубытку' : 'тейку'} — статистика пересчитана`
+      : 'Закрытие записано — статистика пересчитана');
   }, (inputs) => {
     // Цена подставляется по выбранному типу: тейк / безубыток / стоп. Поле при
     // этом остаётся редактируемым — фактическая цена закрытия может отличаться
     // от плановой. «Ручное» ничего не подставляет: цену вводит ученик.
     const levelFor = (kind) => ({
       tp3: t.tp3 ?? t.plannedTarget ?? t.target,
+      tp1_tp3: t.tp3 ?? t.plannedTarget ?? t.target,
       be: t.entry,
       stop: t.initialStop ?? t.plannedStop ?? t.stop,
     }[kind]);
